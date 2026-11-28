@@ -250,11 +250,15 @@ function getInitialWorkspaceViewState(
   initialWorkspaces?: string[],
   defaultSortField?: IssueSortField,
   initialStatuses?: string[],
+  initialProjects?: string[],
 ): IssueViewState {
   const initial = getInitialViewState(stored, initialAssignees, defaultSortField);
-  const scoped = initialWorkspaces
+  const workspaceScoped = initialWorkspaces
     ? { ...initial, workspaces: initialWorkspaces, statuses: [] }
     : initial;
+  // `undefined` leaves the stored project filter alone; an array (possibly
+  // empty) is the caller's selection, e.g. a project tab.
+  const scoped = initialProjects ? { ...workspaceScoped, projects: initialProjects } : workspaceScoped;
   // A status preset (Active / Backlog / Done, and All as the empty set) is the
   // view's definition, so it wins over whatever the last session persisted.
   // `undefined` means "no preset" and leaves the stored statuses alone.
@@ -488,6 +492,7 @@ interface IssuesListProps {
   issueLinkState?: unknown;
   initialAssignees?: string[];
   initialWorkspaces?: string[];
+  initialProjects?: string[];
   /**
    * Status preset applied on entry and whenever it changes, overriding the
    * persisted status filter. `[]` clears it; `undefined` leaves it alone.
@@ -738,6 +743,7 @@ function StreamlinedIssuesList({
   issueLinkState,
   initialAssignees,
   initialWorkspaces,
+  initialProjects,
   initialStatuses,
   initialSearch,
   searchFilters,
@@ -813,6 +819,7 @@ function StreamlinedIssuesList({
   };
   const initialAssigneesKey = initialAssignees?.join("|") ?? "";
   const initialWorkspacesKey = initialWorkspaces?.join("|") ?? "";
+  const initialProjectsKey = initialProjects ? `set:${initialProjects.join("|")}` : "";
   const initialStatusesKey = initialStatuses ? `set:${initialStatuses.join("|")}` : "";
   const initialPreferencesRef = useRef<ReturnType<typeof loadIssueCollectionPreferences> | null>(null);
   if (initialPreferencesRef.current === null) {
@@ -827,6 +834,7 @@ function StreamlinedIssuesList({
       initialWorkspaces,
       defaultSortField,
       initialStatuses,
+      initialProjects,
     ),
   );
   const [assigneePickerIssueId, setAssigneePickerIssueId] = useState<string | null>(null);
@@ -845,10 +853,10 @@ function StreamlinedIssuesList({
 
   // Reload view state whenever the persisted context changes.
   const prevViewStateContextKey = useRef(
-    `${viewStateKey}::${initialAssigneesKey}::${initialWorkspacesKey}::${initialStatusesKey}`,
+    `${viewStateKey}::${initialAssigneesKey}::${initialWorkspacesKey}::${initialProjectsKey}::${initialStatusesKey}`,
   );
   useEffect(() => {
-    const nextContextKey = `${viewStateKey}::${initialAssigneesKey}::${initialWorkspacesKey}::${initialStatusesKey}`;
+    const nextContextKey = `${viewStateKey}::${initialAssigneesKey}::${initialWorkspacesKey}::${initialProjectsKey}::${initialStatusesKey}`;
     if (prevViewStateContextKey.current !== nextContextKey) {
       prevViewStateContextKey.current = nextContextKey;
       const preferences = loadIssueCollectionPreferences(preferenceLocation);
@@ -858,6 +866,7 @@ function StreamlinedIssuesList({
         initialWorkspaces,
         defaultSortField,
         initialStatuses,
+        initialProjects,
       ));
       setVisibleIssueColumns(preferences.columns);
     }
@@ -869,6 +878,8 @@ function StreamlinedIssuesList({
     initialWorkspacesKey,
     initialStatuses,
     initialStatusesKey,
+    initialProjects,
+    initialProjectsKey,
     defaultSortField,
     preferenceLocation.collectionKey,
     preferenceLocation.legacyViewStorageKey,

@@ -15,6 +15,7 @@ import { EmptyState } from "../components/EmptyState";
 import { IssuesList } from "../components/IssuesList";
 import { TaskViewsMenu } from "../components/TaskViewsMenu";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CircleDot, Plus } from "lucide-react";
 import type { Issue } from "@paperclipai/shared";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
@@ -156,6 +157,8 @@ function StreamlinedTasks() {
   return <OrganizationIssues toolbarContext={viewsMenu} initialStatuses={definition.statuses} />;
 }
 
+const ALL_PROJECTS_TAB = "__all__";
+
 function OrganizationIssues({
   toolbarContext,
   initialStatuses,
@@ -164,7 +167,7 @@ function OrganizationIssues({
   const issuesPresentation = resolveIssuesPresentation(streamlinedUiEnabled);
   const { setBreadcrumbs } = useBreadcrumbs();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const fetchNextPageInFlightRef = useRef(false);
 
@@ -178,6 +181,7 @@ function OrganizationIssues({
   }, [searchOverride, urlSearch, location.search]);
   const participantAgentId = searchParams.get("participantAgentId") ?? undefined;
   const initialWorkspaces = searchParams.getAll("workspace").filter((workspaceId) => workspaceId.length > 0);
+  const projectIdFilter = searchParams.get("project") || undefined;
   const workspaceIdFilter = initialWorkspaces.length === 1 ? initialWorkspaces[0] : undefined;
   const handleSearchChange = useCallback((search: string) => {
     const nextUrl = buildIssuesSearchUrl(window.location.href, search);
@@ -245,6 +249,8 @@ function OrganizationIssues({
       participantAgentId ?? "__all__",
       "workspace",
       workspaceIdFilter ?? "__all__",
+      "project",
+      projectIdFilter ?? "__all__",
       "compact",
       "with-routine-executions",
       "infinite",
@@ -253,6 +259,7 @@ function OrganizationIssues({
     queryFn: ({ pageParam, signal }) => issuesApi.listCompact({
       participantAgentId,
       workspaceId: workspaceIdFilter,
+      projectId: projectIdFilter,
       includeRoutineExecutions: true,
       limit: issuePageSize,
       offset: pageParam,
@@ -286,8 +293,35 @@ function OrganizationIssues({
   });
 
 
+  const selectProject = useCallback((value: string) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (value === ALL_PROJECTS_TAB) next.delete("project");
+      else next.set("project", value);
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
+  const initialProjects = useMemo(() => (projectIdFilter ? [projectIdFilter] : []), [projectIdFilter]);
+  const projectTabs = useMemo(
+    () => (projects ?? []).filter((project) => !project.archivedAt || project.id === projectIdFilter),
+    [projects, projectIdFilter],
+  );
+
   return (
+    <div className="space-y-3">
+      {projectTabs.length > 0 && (
+        <Tabs value={projectIdFilter ?? ALL_PROJECTS_TAB} onValueChange={selectProject}>
+          <TabsList variant="line" className="h-auto max-w-full flex-wrap justify-start" aria-label="Filter by project">
+            <TabsTrigger value={ALL_PROJECTS_TAB}>All projects</TabsTrigger>
+            {projectTabs.map((project) => (
+              <TabsTrigger key={project.id} value={project.id}>{project.name}</TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      )}
     <IssuesList
+      projectId={projectIdFilter}
+      initialProjects={initialProjects}
       issues={issues ?? []}
       isLoading={isLoading}
       isLoadingMoreIssues={isFetchingNextPage}
@@ -311,5 +345,6 @@ function OrganizationIssues({
       onUpdateIssue={(id, data) => updateIssue.mutate({ id, data })}
       searchFilters={participantAgentId || workspaceIdFilter ? { participantAgentId, workspaceId: workspaceIdFilter } : undefined}
     />
+    </div>
   );
 }

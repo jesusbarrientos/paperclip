@@ -1960,6 +1960,45 @@ describe("IssuesList", () => {
     });
   });
 
+  it("applies an initial project filter and clears it when the selection is emptied", async () => {
+    const alphaIssue = createIssue({ id: "issue-a", identifier: "PAP-40", title: "Alpha project issue", projectId: "project-alpha" });
+    const betaIssue = createIssue({ id: "issue-b", identifier: "PAP-41", title: "Beta project issue", projectId: "project-beta" });
+    const renderList = (initialProjects: string[]) => (
+      <IssuesList
+        issues={[alphaIssue, betaIssue]}
+        agents={[]}
+        projects={[]}
+        viewStateKey="paperclip:test-issues-projects"
+        initialProjects={initialProjects}
+        onUpdateIssue={() => undefined}
+      />
+    );
+
+    const { root } = renderWithQueryClient(renderList(["project-alpha"]), container);
+
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain("Alpha project issue");
+      expect(container.textContent).not.toContain("Beta project issue");
+    });
+
+    act(() => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TooltipProvider>{renderList([])}</TooltipProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain("Alpha project issue");
+      expect(container.textContent).toContain("Beta project issue");
+    });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
   it("shows routine-backed issues by default and hides them when the routine filter is toggled off", async () => {
     const manualIssue = createIssue({
       id: "issue-manual",
