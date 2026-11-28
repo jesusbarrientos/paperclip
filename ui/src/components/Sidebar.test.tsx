@@ -343,7 +343,7 @@ describe("Sidebar", () => {
     expect(workText.indexOf("Workspaces")).toBeLessThan(workText.indexOf("Plugin slot outlet"));
 
     const primaryNavText = container.querySelector("nav > div:first-child")?.textContent ?? "";
-    expect(primaryNavText).toContain("Inbox");
+    expect(primaryNavText).not.toContain("Inbox");
     expect(primaryNavText).not.toContain("Plugin slot outlet");
 
     flushSync(() => {
@@ -351,12 +351,12 @@ describe("Sidebar", () => {
     });
   });
 
-  it("keeps the Inbox row, Workspaces and no chat surfaces while both PAP-670 flags are off", async () => {
+  it("hides the Inbox row, keeps Workspaces and no chat surfaces while both PAP-670 flags are off", async () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: true });
     const root = await renderSidebar();
 
     expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/chats")).toBe(false);
-    expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/inbox")).toBe(true);
+    expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/inbox")).toBe(false);
     expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/workspaces")).toBe(true);
 
     flushSync(() => {
@@ -381,12 +381,12 @@ describe("Sidebar", () => {
       });
     });
 
-    it("needs nothing else: the Inbox row stays while Combined Inbox + Task List is off", async () => {
+    it("needs nothing else: the Inbox row stays hidden while Combined Inbox + Task List is off", async () => {
       mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableAgentChat: true });
       const root = await renderSidebar();
 
       expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/chats")).toBe(true);
-      expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/inbox")).toBe(true);
+      expect([...container.querySelectorAll("a")].some((anchor) => anchor.getAttribute("href") === "/inbox")).toBe(false);
 
       flushSync(() => {
         root.unmount();
@@ -420,13 +420,13 @@ describe("Sidebar", () => {
   });
 
   describe("with Combined Inbox + Task List on (PAP-670)", () => {
-    it("keeps the Inbox row in the legacy shell, which has no merged Tasks page", async () => {
+    it("keeps the Inbox row hidden in the legacy shell and shows no unread badge", async () => {
       mockInboxBadge.inbox = 7;
       mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableCombinedInboxTasks: true, enableStreamlinedUi: false });
       const root = await renderSidebar();
 
       const inboxLink = [...container.querySelectorAll("a")].find((anchor) => anchor.getAttribute("href") === "/inbox");
-      expect(inboxLink?.textContent).toContain("7");
+      expect(inboxLink).toBeUndefined();
       const tasksLink = [...container.querySelectorAll("a")].find((anchor) => anchor.getAttribute("href") === "/issues");
       expect(tasksLink?.textContent).not.toContain("7");
 
