@@ -168,7 +168,8 @@ export function Sidebar({ children }: { children?: ReactNode }) {
               Cmd/Ctrl+K remains the keyboard path (command palette). */}
           <SidebarNavItem to="/search" label="Search" icon={Search} />
           <SidebarNavItem to="/dashboard" label="Dashboard" icon={LayoutDashboard} liveCount={liveRunCount} />
-          {!combinedInboxTasks ? (
+          {/* Inbox hidden from the sidebar for now (route still exists). */}
+          {false && !combinedInboxTasks ? (
             <SidebarNavItem
               to="/inbox"
               label="Inbox"

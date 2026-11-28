@@ -1,5 +1,4 @@
 import {
-  Inbox,
   ListChecks,
   CircleDot,
   Target,
@@ -146,15 +145,7 @@ export function Sidebar() {
               Cmd/Ctrl+K remains the keyboard path (command palette). */}
           <SidebarNavItem to="/search" label="Search" icon={Search} />
           <SidebarNavItem to="/dashboard" label="Dashboard" icon={LayoutDashboard} liveCount={liveRunCount} />
-          <SidebarNavItem
-            to="/inbox"
-            label="Inbox"
-            icon={Inbox}
-            badge={inboxBadge.inbox}
-            badgeLabel="unread"
-            badgeTone={inboxBadge.failedRuns > 0 ? "danger" : "default"}
-            alert={inboxBadge.failedRuns > 0}
-          />
+          {/* Inbox hidden from the sidebar for now (route still exists). */}
           {showDecisions ? (
             <SidebarNavItem
               to="/decisions"
