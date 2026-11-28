@@ -170,7 +170,7 @@ exact-source publisher succeeds. Source verification, image identity, archive
 integrity and migration compatibility remain required. The retired public
 `Cloud deployable v1` gate no longer waits for this bundle. Explicit npm previews
 and manual migrator runs remain available for compatible consumers and rollback.
-See `doc/cloud-build-readiness.md` for the source proof and retirement boundary.
+
 
 Local verification:
 

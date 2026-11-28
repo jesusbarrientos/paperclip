@@ -21,7 +21,6 @@ export function GeminiLocalConfigFields({
   eff,
   mark,
   hideInstructionsFile,
-  managedSandboxOnly,
 }: AdapterConfigFieldsProps) {
   const rawEngine = isCreate
     ? values!.geminiEngine ?? "auto"
@@ -31,12 +30,7 @@ export function GeminiLocalConfigFields({
 
   return configFieldsForSection(section, (
     <>
-      {/*
-        The execution engine picks which binary runs on the execution host, and
-        the ACP sub-fields below name host paths. The platform-managed
-        environment owns both, so the managed-sandbox-only policy hides them.
-      */}
-      {!managedSandboxOnly && <Field label="Execution engine" hint="Default uses ACP. If ACP is unavailable, the run fails with a setup error. Choose CLI explicitly to use it.">
+      <Field label="Execution engine" hint="Default uses ACP. If ACP is unavailable, the run fails with a setup error. Choose CLI explicitly to use it.">
         <select
           className={inputClass}
           value={engine}
@@ -51,31 +45,29 @@ export function GeminiLocalConfigFields({
           <option value="cli">Gemini CLI</option>
           <option value="acp">ACP</option>
         </select>
-      </Field>}
+      </Field>
       {acpSelected && (
         <>
-          {!managedSandboxOnly && (
-            <Field configSection="advanced"
-              label="ACP server command"
-              hint="Optional override for the Gemini ACP server command. Defaults to gemini --acp."
-            >
-              <DraftInput
-                value={
-                  isCreate
-                    ? values!.geminiAcpAgentCommand ?? ""
-                    : eff("adapterConfig", "agentCommand", String(config.agentCommand ?? ""))
-                }
-                onCommit={(v) =>
-                  isCreate
-                    ? set!({ geminiAcpAgentCommand: v })
-                    : mark("adapterConfig", "agentCommand", v || undefined)
-                }
-                immediate
-                className={inputClass}
-                placeholder="gemini --acp"
-              />
-            </Field>
-          )}
+          <Field configSection="advanced"
+            label="ACP server command"
+            hint="Optional override for the Gemini ACP server command. Defaults to gemini --acp."
+          >
+            <DraftInput
+              value={
+                isCreate
+                  ? values!.geminiAcpAgentCommand ?? ""
+                  : eff("adapterConfig", "agentCommand", String(config.agentCommand ?? ""))
+              }
+              onCommit={(v) =>
+                isCreate
+                  ? set!({ geminiAcpAgentCommand: v })
+                  : mark("adapterConfig", "agentCommand", v || undefined)
+              }
+              immediate
+              className={inputClass}
+              placeholder="gemini --acp"
+            />
+          </Field>
           <Field configSection="runPolicy" label="ACP session mode" hint="Persistent keeps ACP session state between runs. One-shot starts fresh each run.">
             <select
               className={inputClass}
@@ -117,31 +109,29 @@ export function GeminiLocalConfigFields({
               <option value="fail">Fail</option>
             </select>
           </Field>
-          {!managedSandboxOnly && (
-            <Field
-              label="ACP state directory"
-              hint="Optional ACP session state directory. Defaults to Paperclip-managed organization/agent scoped storage."
-            >
-              <div className="flex items-center gap-2">
-                <DraftInput
-                  value={
-                    isCreate
-                      ? values!.geminiAcpStateDir ?? ""
-                      : eff("adapterConfig", "stateDir", String(config.stateDir ?? ""))
-                  }
-                  onCommit={(v) =>
-                    isCreate
-                      ? set!({ geminiAcpStateDir: v })
-                      : mark("adapterConfig", "stateDir", v || undefined)
-                  }
-                  immediate
-                  className={inputClass}
-                  placeholder="/path/to/acp-state"
-                />
-                <ChoosePathButton />
-              </div>
-            </Field>
-          )}
+          <Field
+            label="ACP state directory"
+            hint="Optional ACP session state directory. Defaults to Paperclip-managed organization/agent scoped storage."
+          >
+            <div className="flex items-center gap-2">
+              <DraftInput
+                value={
+                  isCreate
+                    ? values!.geminiAcpStateDir ?? ""
+                    : eff("adapterConfig", "stateDir", String(config.stateDir ?? ""))
+                }
+                onCommit={(v) =>
+                  isCreate
+                    ? set!({ geminiAcpStateDir: v })
+                    : mark("adapterConfig", "stateDir", v || undefined)
+                }
+                immediate
+                className={inputClass}
+                placeholder="/path/to/acp-state"
+              />
+              <ChoosePathButton />
+            </div>
+          </Field>
           <Field configSection="runPolicy"
             label="ACP warm process idle ms"
             hint="Defaults to 0, which closes the ACP process after each run while retaining persistent session state."

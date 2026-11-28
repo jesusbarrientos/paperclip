@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CloudAccessGate } from "./components/CloudAccessGate";
+import { AccessGate } from "./components/AccessGate";
 import { queryKeys } from "./lib/queryKeys";
 import appSource from "./App.tsx?raw";
 
@@ -72,7 +72,7 @@ function renderGate(container: HTMLElement, allowMembershipRequest = false, clie
   flushSync(() => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <CloudAccessGate allowMembershipRequest={allowMembershipRequest} />
+        <AccessGate allowMembershipRequest={allowMembershipRequest} />
       </QueryClientProvider>,
     );
   });
@@ -86,7 +86,7 @@ function unmountRoot(root: ReturnType<typeof createRoot>) {
   });
 }
 
-describe("CloudAccessGate", () => {
+describe("AccessGate", () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {

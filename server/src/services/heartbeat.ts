@@ -508,10 +508,6 @@ import {
   resolveWorktreeRunExecutionActivation,
 } from "./instance-settings.js";
 import {
-  evaluateExecutionAllowlist,
-  isExecutionForcedToKubernetes,
-} from "./execution-allowlist.js";
-import {
   RECOVERY_ORIGIN_KINDS,
   FINISH_SUCCESSFUL_RUN_HANDOFF_REASON,
   SUCCESSFUL_RUN_MISSING_STATE_REASON,
@@ -609,7 +605,6 @@ import {
 import { extractSkillMentionIds, isUuidLike } from "@paperclipai/shared";
 import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
 import { environmentService } from "./environments.js";
-import { parseExecutionPolicyBootstrapEnv } from "./execution-policy-bootstrap.js";
 import { retryChatControlAdmission } from "./chat-control-admission-retry.js";
 import {
   environmentRuntimeService,
@@ -21017,115 +21012,23 @@ export function heartbeatService(
         reusableExistingExecutionWorkspace?.config ?? null;
       const localEnvironment = await environmentsSvc.ensureLocalEnvironment();
       const resolvedInstanceSettings = await instanceSettings.get();
-      // Managed-sandbox-only policy: a run that would land on the local
-      // environment is redirected onto the platform-managed sandbox row, and
-      // with no active managed row the resolution fails closed
-      // (ManagedSandboxUnavailableError) — never local. Mirrors the forced
-      // kubernetes execution mode below, which takes precedence when both
-      // regimes are active.
-      const managedSandboxOnly =
-        (await instanceSettings.getExperimental()).enableManagedSandboxOnly ===
-        true;
-      const managedSandboxEnvironment = managedSandboxOnly
-        ? await environmentsSvc.findManagedSandboxEnvironment()
-        : null;
       const environmentResolution = resolveExecutionWorkspaceEnvironmentId({
         agentDefaultEnvironmentId: agent.defaultEnvironmentId,
         instanceDefaultEnvironmentId:
           resolvedInstanceSettings.defaultEnvironmentId ?? null,
         localDefaultEnvironmentId: localEnvironment.id,
-        managedSandboxOnly,
-        managedSandboxEnvironmentId: managedSandboxEnvironment?.id ?? null,
       });
       const effectiveExecutionWorkspaceMode: ReturnType<
         typeof resolveExecutionWorkspaceMode
       > = requestedExecutionWorkspaceMode;
-      const executionPolicy = {
-        executionMode: resolvedInstanceSettings.general.executionMode,
-        // Backstop behind the resolver's local→managed redirect: the run-time
-        // allowlist below fails any run that still resolved to a `local`
-        // environment under managed-sandbox-only, so no selection path or
-        // tenant-set env var can land untrusted execution on the tenant
-        // container.
-        managedSandboxOnly,
-      };
-      const executionForcedToKubernetes =
-        isExecutionForcedToKubernetes(executionPolicy);
       let selectedEnvironmentId = environmentResolution.environmentId;
-      if (executionForcedToKubernetes) {
-        let kubernetesEnvironment =
-          await environmentsSvc.findKubernetesEnvironment();
-        if (!kubernetesEnvironment) {
-          // Lazy recovery for companies created after the startup bootstrap ran
-          // (the boot hook only provisions environments for companies that exist
-          // at boot). Re-derive the managed-env config from the bootstrap env.
-          // If the process env no longer forces Kubernetes (rollback / config
-          // drift relative to the persisted executionMode setting), skip the
-          // provisioning gracefully: the guard below still refuses local
-          // fallback with the explicit error, instead of crashing here on
-          // undefined config.
-          let bootstrap: ReturnType<typeof parseExecutionPolicyBootstrapEnv> =
-            null;
-          let bootstrapSkipReason: string | null = null;
-          try {
-            bootstrap = parseExecutionPolicyBootstrapEnv(process.env);
-            if (!bootstrap) {
-              bootstrapSkipReason =
-                'PAPERCLIP_EXECUTION_MODE bootstrap env is not kubernetes-forced (absent or "any")';
-            }
-          } catch (err) {
-            bootstrapSkipReason = `PAPERCLIP_EXECUTION_MODE bootstrap env failed to parse: ${
-              err instanceof Error ? err.message : String(err)
-            }`;
-          }
-          if (bootstrap) {
-            await environmentsSvc.ensureKubernetesEnvironment(
-              bootstrap.kubernetesConfig,
-            );
-            kubernetesEnvironment =
-              await environmentsSvc.findKubernetesEnvironment();
-          } else {
-            logger.warn(
-              {
-                runId: run.id,
-                agentId: agent.id,
-                reason: bootstrapSkipReason,
-              },
-              "executionMode=kubernetes is persisted but the bootstrap env cannot provision a managed Kubernetes environment; skipping lazy provisioning for this company (the run will fail with the explicit no-managed-environment error)",
-            );
-          }
-        }
-        if (!kubernetesEnvironment) {
-          throw new Error(
-            "Instance execution policy requires the Kubernetes sandbox provider " +
-              "(executionMode=kubernetes) but no managed Kubernetes environment is " +
-              "configured for this company. Configure one (PAPERCLIP_K8S_* env on the " +
-              "cloud instance) before running agents; refusing to fall back to local execution.",
-          );
-        }
-        if (kubernetesEnvironment.id !== selectedEnvironmentId) {
-          logger.info(
-            {
-              runId: run.id,
-              issueId,
-              agentId: agent.id,
-              resolvedEnvironmentId: selectedEnvironmentId,
-              forcedKubernetesEnvironmentId: kubernetesEnvironment.id,
-            },
-            "Forcing run onto the managed Kubernetes environment (executionMode=kubernetes)",
-          );
-        }
-        selectedEnvironmentId = kubernetesEnvironment.id;
-      }
-      if (!executionForcedToKubernetes) {
-        const machineEnvironment = await workContextService(db).resolveRunEnvironment(issueId);
-        if (machineEnvironment) {
-          selectedEnvironmentId = machineEnvironment.environmentId;
-          await db
-            .update(heartbeatRuns)
-            .set({ executionMachineId: machineEnvironment.machineId })
-            .where(eq(heartbeatRuns.id, run.id));
-        }
+      const machineEnvironment = await workContextService(db).resolveRunEnvironment(issueId);
+      if (machineEnvironment) {
+        selectedEnvironmentId = machineEnvironment.environmentId;
+        await db
+          .update(heartbeatRuns)
+          .set({ executionMachineId: machineEnvironment.machineId })
+          .where(eq(heartbeatRuns.id, run.id));
       }
       const selectedEnvironmentForConfig =
         selectedEnvironmentId === localEnvironment.id
@@ -21200,9 +21103,8 @@ export function heartbeatService(
             selectedEnvironmentForConfig?.driver ?? null;
           const shouldSerialize =
             sharedWorkspaceConcurrency !== "allow" &&
-            (executionForcedToKubernetes ||
-              (environmentDriver !== "local" &&
-                environmentDriver !== "ssh"));
+            environmentDriver !== "local" &&
+            environmentDriver !== "ssh";
           if (shouldSerialize) {
             throw new WorkspaceBusyDeferral({
               holder: workspaceHolder,
@@ -21254,7 +21156,6 @@ export function heartbeatService(
               holderIssueId: workspaceHolder.issueId,
               sharedWorkspaceConcurrency,
               environmentDriver,
-              executionForcedToKubernetes,
             },
             "Dispatching alongside a live shared-workspace holder",
           );
@@ -21496,7 +21397,6 @@ export function heartbeatService(
                       : (selectedEnvironmentForConfig.updatedAt ?? null),
                 }
               : null,
-            executionPolicy,
           },
           environmentEnv: selectedEnvironmentForConfig?.envVars ?? null,
           projectEnv: projectContext?.env ?? null,
@@ -21731,7 +21631,6 @@ export function heartbeatService(
               selectedEnvironmentForConfig.updatedAt instanceof Date
                 ? selectedEnvironmentForConfig.updatedAt.toISOString()
                 : (selectedEnvironmentForConfig.updatedAt ?? null),
-            executionPolicy,
           }
         : null;
       const workspaceRealizationFingerprint = {
@@ -22279,30 +22178,6 @@ export function heartbeatService(
         throw error;
       }
       const selectedEnvironment = acquiredEnvironment.environment;
-      // Defense-in-depth: re-check the actually-acquired environment against the
-      // execution allowlist. Even if selection were bypassed, a denied (local/ssh/
-      // non-k8s) environment FAILS the run here rather than executing untrusted.
-      const allowlistDecision = evaluateExecutionAllowlist(executionPolicy, {
-        driver: selectedEnvironment.driver,
-        provider:
-          typeof selectedEnvironment.config?.provider === "string"
-            ? selectedEnvironment.config.provider
-            : null,
-      });
-      if (!allowlistDecision.allowed) {
-        logger.error(
-          {
-            runId: run.id,
-            issueId,
-            agentId: agent.id,
-            environmentId: selectedEnvironment.id,
-            deniedDriver: allowlistDecision.deniedDriver,
-            deniedProvider: allowlistDecision.deniedProvider,
-          },
-          "Execution allowlist denied the resolved environment; failing run",
-        );
-        throw new Error(allowlistDecision.reason);
-      }
       let activeEnvironmentLease = {
         environment: acquiredEnvironment.environment,
         lease: acquiredEnvironment.lease,

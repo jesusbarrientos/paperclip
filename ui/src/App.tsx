@@ -10,14 +10,13 @@ import { TaskChatLab } from "./pages/TaskChatLab";
 import { PipelinesExperimentalGate } from "./components/PipelinesExperimentalGate";
 import { CasesExperimentalGate } from "./components/CasesExperimentalGate";
 import { StatusCardsExperimentalGate } from "./components/StatusCardsExperimentalGate";
-import { CloudManagedPageGate } from "./components/CloudManagedPageGate";
 import { HiddenSettingsPageGate } from "./components/HiddenSettingsPageGate";
 import { IsolatedWorkspacesRouteGate } from "./components/IsolatedWorkspacesRouteGate";
 import { useHiddenSettings } from "./hooks/useHiddenSettings";
 import { Cases } from "./pages/Cases";
 import { CaseDetail } from "./pages/CaseDetail";
 import { OnboardingWizardVariant } from "./components/OnboardingWizardVariant";
-import { CloudAccessGate } from "./components/CloudAccessGate";
+import { AccessGate } from "./components/AccessGate";
 import { PaperclipLoading } from "./components/AnimatedPaperclipIcon";
 import { Dashboard } from "./pages/Dashboard";
 import { DashboardLive } from "./pages/DashboardLive";
@@ -74,7 +73,6 @@ import { canEnterAppsConnect } from "./pages/apps/app-connect-policy";
 import { AppsReview } from "./pages/apps/AppsReview";
 import { AppDetail } from "./pages/apps/AppDetail";
 import { AppNotConnected } from "./pages/apps/AppNotConnected";
-import { PaperclipCloudOAuthHandoffPage } from "./pages/apps/PaperclipCloudOAuthHandoff";
 import { GatewaysList } from "./pages/apps/gateways/GatewaysList";
 import { GatewayDetail } from "./pages/apps/gateways/GatewayDetail";
 import { OrganizationSkills } from "./pages/OrganizationSkills";
@@ -111,10 +109,7 @@ import {
   onboardingStepForCompany,
 } from "./lib/onboarding-route";
 import { filterHiddenInstanceSettingsPath, normalizeRememberedInstanceSettingsPath } from "./lib/instance-settings";
-import { useCloudInstance } from "./hooks/useCloudInstance";
 import { useStreamlinedUiEnabled } from "./hooks/useStreamlinedUiEnabled";
-import { cloudStackCreateUrl } from "./lib/cloudLinks";
-import { navigateTopLevel } from "@/lib/browserNavigation";
 
 const CompanyExport = lazy(() =>
   import("./pages/CompanyExport").then((module) => ({ default: module.CompanyExport })),
@@ -184,10 +179,8 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
           )}
         />
       </Route>
-      <Route element={<CloudManagedPageGate />}>
-        <Route element={<HiddenSettingsPageGate pageKey="company.import" />}>
-          <Route path="organization/import" element={<CompanyImport />} />
-        </Route>
+      <Route element={<HiddenSettingsPageGate pageKey="company.import" />}>
+        <Route path="organization/import" element={<CompanyImport />} />
       </Route>
       <Route element={<HiddenSettingsPageGate pageKey="company.secrets" />}>
         <Route path="organization/settings/secrets" element={<Secrets />} />
@@ -574,9 +567,6 @@ function legacyToolsRedirectTarget(tab?: string) {
 export function OnboardingRoutePage() {
   const { organization } = useOrganization();
   const { openOnboarding } = useDialogActions();
-  const { t } = useTranslation();
-  const cloudInstance = useCloudInstance();
-  const createStackUrl = cloudStackCreateUrl(cloudInstance?.cloudBaseUrl ?? null);
   const { onboardingOpen, onboardingRouteDismissed } = useDialogState();
   // The wizard covers the whole screen while active, so the launcher card must
   // not stay focusable/clickable behind it (PAP-52).
@@ -597,32 +587,18 @@ export function OnboardingRoutePage() {
         <h1 className="text-xl font-semibold">{title}</h1>
         <p className="mt-2 text-sm text-muted-foreground">{description}</p>
         <div className="mt-4">
-          {/* A managed stack with no reachable Cloud origin has nowhere to send
-              this click (in-app creation is a 403 floor there), so say why
-              instead of rendering an inert control. */}
-          {!organization && cloudInstance && !createStackUrl ? (
-            <p className="text-sm text-muted-foreground">
-              {t("app.cloudCreateUnavailable", {
-                defaultValue:
-                  "Organizations are created in Paperclip Cloud. This instance can't reach it right now — try again from your Cloud portfolio.",
-              })}
-            </p>
-          ) : (
-            <Button
-              onClick={() =>
-                organization
-                  ? openOnboarding({
-                      initialStep: onboardingStepForCompany(),
-                      companyId: organization.id,
-                    })
-                  : cloudInstance && createStackUrl
-                    ? navigateTopLevel(createStackUrl)
-                    : openOnboarding()
-              }
-            >
-              {organization ? "Add Agent" : "Start Onboarding"}
-            </Button>
-          )}
+          <Button
+            onClick={() =>
+              organization
+                ? openOnboarding({
+                    initialStep: onboardingStepForCompany(),
+                    companyId: organization.id,
+                  })
+                : openOnboarding()
+            }
+          >
+            {organization ? "Add Agent" : "Start Onboarding"}
+          </Button>
         </div>
       </div>
     </div>
@@ -692,7 +668,6 @@ export function App() {
   return (
     <>
       <Routes>
-        <Route path="oauth-handoff" element={<PaperclipCloudOAuthHandoffPage />} />
         <Route path="auth" element={<AuthPage />} />
         <Route path="board-claim/:token" element={<BoardClaimPage />} />
         <Route path="mcp-connect/:id" element={<McpConnectPage />} />
@@ -701,7 +676,7 @@ export function App() {
         <Route path="cli-auth/:id" element={<CliAuthPage />} />
         <Route path="machines/pair/:machineId" element={<MachinePairingPage />} />
         <Route path="invite/:token" element={<InviteLandingPage />} />
-        <Route element={streamlinedUiLoaded ? <CloudAccessGate allowMembershipRequest /> : <PaperclipLoading />}>
+        <Route element={streamlinedUiLoaded ? <AccessGate allowMembershipRequest /> : <PaperclipLoading />}>
           {/* The identity APIs enforce the chat rollout flag. Nonmembers cannot
               read experimental settings, but a private invitation may request membership. */}
           <Route path="chat-identity/confirm" element={<ChatIdentityConfirm />} />
@@ -711,7 +686,7 @@ export function App() {
         <Route path="ux-lab/responsible-user-denial" element={<ResponsibleUserDenialUxLab />} />
         <Route path="ux-lab/cross-issue-collaboration" element={<CrossIssueCollaborationUxLab />} />
 
-        <Route element={streamlinedUiLoaded ? <CloudAccessGate /> : <PaperclipLoading />}>
+        <Route element={streamlinedUiLoaded ? <AccessGate /> : <PaperclipLoading />}>
           <Route element={<BoardShell streamlinedUiEnabled={streamlinedUiEnabled} />}>
             {boardRoutes(streamlinedUiEnabled, combinedInboxTasksEnabled)}
           </Route>

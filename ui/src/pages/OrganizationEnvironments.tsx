@@ -54,7 +54,7 @@ import {
 } from "@/components/SecretBindingPicker";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useToast } from "@/context/ToastContext";
-import { environmentDisplayLabel, isPlatformManagedEnvironment } from "@/lib/managed-sandbox-environment";
+import { environmentDisplayLabel, isBuiltInEnvironment } from "@/lib/environment-display";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useNavigate, useParams } from "@/lib/router";
 import { buildSameOriginWebSocketUrl } from "@/lib/websocket-url";
@@ -1337,7 +1337,6 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
     retry: false,
   });
   const environmentsEnabled = experimentalSettings?.enableEnvironments === true;
-  const managedSandboxOnly = experimentalSettings?.enableManagedSandboxOnly === true;
 
   const { data: environments } = useQuery({
     queryKey: queryKeys.environments.list(),
@@ -1947,18 +1946,7 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
                   defaultEnvironmentMutation.mutate(event.target.value || null)}
                 disabled={defaultEnvironmentMutation.isPending}
               >
-                {managedSandboxOnly ? (
-                  // Managed-sandbox-only instances never execute locally, so
-                  // the implicit local fallback is not a legal default. The
-                  // placeholder only renders while no default is stamped yet.
-                  instanceDefaultEnvironmentId === "" ? (
-                    <option value="" disabled>
-                      Select environment
-                    </option>
-                  ) : null
-                ) : (
-                  <option value="">Local</option>
-                )}
+                <option value="">Local</option>
                 {nonLocalEnvironments.map((environment) => (
                   <option key={environment.id} value={environment.id}>
                     {environmentDisplayLabel(environment)}
@@ -1993,11 +1981,11 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
                     <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                       <span>
                         {environment.name}
-                        {isPlatformManagedEnvironment(environment) ? null : (
+                        {isBuiltInEnvironment(environment) ? null : (
                           <span className="text-muted-foreground"> · {environment.driver}</span>
                         )}
                       </span>
-                      {isPlatformManagedEnvironment(environment) ? (
+                      {isBuiltInEnvironment(environment) ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
                           <Lock className="h-3 w-3" aria-hidden />
                           Managed by Paperclip
@@ -2020,7 +2008,7 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
                           // Paperclip"; repeating provider vocabulary like
                           // "sandbox provider" next to the default environment
                           // is noise the product avoids.
-                          if (isPlatformManagedEnvironment(environment)) {
+                          if (isBuiltInEnvironment(environment)) {
                             return summary ?? "Provisioned and maintained for you.";
                           }
                           return `${sandboxProviderDisplayName} sandbox provider${summary ? ` · ${summary}` : ""}`;
@@ -2087,7 +2075,7 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
         </div>
       ) : null}
 
-      {isEnvironmentFormPage && mode === "edit" && editingEnvironment && isPlatformManagedEnvironment(editingEnvironment) ? (
+      {isEnvironmentFormPage && mode === "edit" && editingEnvironment && isBuiltInEnvironment(editingEnvironment) ? (
         <SecretRefHintsContext.Provider value={environmentSecretRefHints}>
         <div data-testid="managed-environment-form-page">
           <div className="pb-4">
@@ -2157,7 +2145,7 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
       ) : null}
 
       {isEnvironmentFormPage &&
-      (mode === "create" || (editingEnvironment && !isPlatformManagedEnvironment(editingEnvironment))) ? (
+      (mode === "create" || (editingEnvironment && !isBuiltInEnvironment(editingEnvironment))) ? (
         <SecretRefHintsContext.Provider value={environmentSecretRefHints}>
         <div data-testid="environment-form-page">
           <div className="pb-4">
@@ -2271,13 +2259,6 @@ export function OrganizationEnvironments({ mode = "list" }: OrganizationEnvironm
                       onChange={(e) => setEnvironmentForm((current) => ({ ...current, sshUsername: e.target.value }))}
                     />
                   </Field>
-                  {/*
-                    This path lives on the user's own remote SSH host, not on a
-                    Paperclip execution host, so it stays visible under the
-                    managed-sandbox-only policy. The policy hides host paths that
-                    the platform-managed environment owns; an SSH environment the
-                    user configured is outside that contract.
-                  */}
                   <Field label="Remote workspace path" hint="Absolute path that Paperclip will verify during SSH connection tests.">
                     <input
                       className="w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm outline-none"

@@ -560,6 +560,8 @@ describeEmbeddedPostgres("heartbeat runtime MCP servers", () => {
         subjectUserId: "responsible-user",
         status: "active",
         isDefault: false,
+        providerTenant: { github: { userId: "1", login: "person" } },
+        credentialSecretRefs: [{ secretId: randomUUID(), configPath: "oauth.access_token" }],
       },
       {
         connectionId: dedicated!.id,
@@ -567,6 +569,8 @@ describeEmbeddedPostgres("heartbeat runtime MCP servers", () => {
         subjectAgentId: agent!.id,
         status: "active",
         isDefault: false,
+        providerTenant: { github: { userId: "2", login: "bot" } },
+        credentialSecretRefs: [{ secretId: randomUUID(), configPath: "oauth.access_token" }],
       },
     ]);
     await db.insert(toolConnectionInstalls).values([

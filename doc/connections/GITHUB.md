@@ -1,9 +1,10 @@
-# GitHub managed connection
+# GitHub connection
 
-GitHub is a Paperclip Cloud-managed GitHub App connection with an advanced PAT
-compatibility method. Cloud owns the fixed public OAuth callback and signed
-webhook inbox; provider tokens are sealed to the enrolled instance and stored
-only in its existing encrypted secret system.
+GitHub connects through **one GitHub App owned by this instance**. An instance
+administrator registers it once with GitHub's App manifest flow; each person then
+authorizes it with user-to-server OAuth. The App's client secret, private key and
+webhook secret are stored only in the instance's encrypted secret system. There is
+no hosted broker and no personal-access-token method.
 
 ## Catalog entries
 
@@ -17,20 +18,20 @@ Both entries reuse the existing GitHub integrations. Bot endpoints retain the
 saved bot connections and drafts appear under GitHub Code Review Bot. GitHub
 repository and MCP URLs still resolve to the ordinary GitHub tool connection.
 
-## Self-hosted setup
+## Instance setup
 
-The setup screen states the default access in one line, with **Change** for
-other choices. **Continue to GitHub** on that screen starts the provider
-handoff.
+1. Set `PAPERCLIP_PUBLIC_URL` to the instance's public **HTTPS** address. GitHub
+   needs it for the OAuth callback and the webhook.
+2. As an instance administrator, open the GitHub app in Connections and choose
+   **Register GitHub App**. Paperclip posts a manifest to GitHub; GitHub returns to
+   `/api/github/app/manifest/callback`, where the credentials are exchanged and
+   vaulted. The registration state is single-use and expires.
+3. Each person then selects **Continue to GitHub**. OAuth returns to
+   `/api/tools/oauth/github-app/callback`.
 
-A self-hosted instance needs one Paperclip Cloud approval before its first
-managed connection. After approval, setup returns to the connect screen and continues to
-GitHub without another instance approval or a service restart.
-
-If an unapproved enrollment link expires, return to setup and select
-**Continue**. Paperclip asks the server for a valid link. The server reuses a
-live pending enrollment or replaces an expired one; this does not revoke or
-repeat an existing instance approval.
+Until the App is registered, setup shows a registration card instead of the OAuth
+button. If `PAPERCLIP_PUBLIC_URL` is missing or not HTTPS the card explains what to
+fix.
 
 ## Identity resolution
 
@@ -41,7 +42,7 @@ and webhook binding uses the same order:
 2. The active personal GitHub grant owned by the run's `responsibleUserId`.
 3. For automated work without a responsible user, a personal grant only when
    an existing standing delegation names the agent.
-4. Legacy `GH_TOKEN`/`GITHUB_TOKEN` only when no managed GitHub connection is
+4. Legacy `GH_TOKEN`/`GITHUB_TOKEN` only when no GitHub connection is
    configured for the company.
 
 An unavailable or ambiguous managed identity fails visibly. It never falls
@@ -60,8 +61,9 @@ when a run genuinely has no responsible user.
 
 ## Credential lifecycle
 
-The production, staging, and development GitHub Apps deliberately disable
-user-to-server token expiration. The resulting long-lived access token is
+The App registered by the manifest flow uses GitHub's default expiring
+user-to-server tokens; if token expiration is disabled on the App, the long-lived
+token is used as-is. The resulting long-lived access token is
 checked with GitHub's `/user` endpoint every 30 days, together with installation
 and repository summary refresh. Routine continuity requires no browser visit.
 
@@ -105,16 +107,9 @@ refresh instead of presenting a stale list. The page links to GitHub's
 installation management page. Selected repositories are recommended; all-
 repository access retains its warning.
 
-Fresh local test-drives use production Paperclip Cloud. Instance enrollment
-and provider enablement are separate: enrollment alone does not enable GitHub
-OAuth. Production must advertise the `github.code` profile (see Cloud's
-`docs/github-connector-deploy-bootstrap.md`). If it is unavailable, setup
-preserves the sign-in intent and offers a retry instead of silently switching
-to a personal access token. A successful retry preserves the chosen audience.
-
 ## GitHub Actions tools
 
-Managed and PAT connections request `X-MCP-Toolsets: default,actions` for MCP
+GitHub connections request `X-MCP-Toolsets: default,actions` for MCP
 discovery and invocation. GitHub's default catalog excludes Actions; granting
 Actions permissions alone does not expose workflow tools. Existing connections
 can use **Refresh actions** after upgrading to discover the added tools.
@@ -123,7 +118,7 @@ The normal catalog, access, approval, and quarantine rules still apply.
 To dispatch an existing workflow, use `actions_run_trigger` with
 `method: "run_workflow"`, the repository owner and name, `workflow_id`, `ref`,
 and any workflow `inputs`. The workflow must declare `workflow_dispatch`.
-The GitHub App installation or fine-grained PAT needs **Actions: Read and
+The GitHub App installation needs **Actions: Read and
 write** for the repository. App owners set that permission on the GitHub App
 registration; installation owners must approve an increase before it takes
 effect. Paperclip's action controls do not grant GitHub permissions.
@@ -137,26 +132,19 @@ and [workflow dispatch permissions](https://docs.github.com/en/rest/actions/work
 
 ## Webhooks
 
-Paperclip Cloud verifies `X-Hub-Signature-256` against the exact bounded request
-body before parsing, deduplicates by `X-GitHub-Delivery`, and persists a minimal
-normalized event before returning `202`. Raw webhook payloads are discarded.
-When registering an active binding, Paperclip sends the current user token only
-inside the signed, payload-bound broker request so Cloud can verify access to
-that exact installation; Cloud neither logs nor persists that proof token.
-Deliveries fan out independently to every enrolled instance bound to the GitHub
-installation and are sealed to each instance's public key.
+GitHub delivers to `/api/github/app-webhook` on this instance. Paperclip verifies
+`X-Hub-Signature-256` against the exact raw body with the vaulted webhook secret
+before parsing, deduplicates by `X-GitHub-Delivery` with a company-scoped receipt,
+and persists only a minimal normalized event. Raw payloads are discarded.
 
-The instance polls with backoff, stores a company-scoped idempotency receipt,
-and acknowledges only successful applications. A merged pull request updates
-its matching external-object snapshot and immediately runs the existing merge-
-confirmation resolver. It wakes the assignee only when that interaction's
-continuation policy requests it; unrelated Paperclip issues are not closed.
-The periodic GitHub merge sweep remains the reconciliation fallback.
+A merged pull request updates its matching external-object snapshot and
+immediately runs the existing merge-confirmation resolver. It wakes the assignee
+only when that interaction's continuation policy requests it; unrelated issues are
+not closed. The periodic GitHub merge sweep remains the reconciliation fallback.
 
-Installation lifecycle events refresh or invalidate installation summaries and
-remove obsolete Cloud bindings. Activity records contain event identifiers and
-outcomes but no webhook content. GitHub webhook content is never first-party
-telemetry.
+Installation lifecycle events refresh or invalidate installation summaries.
+Activity records contain event identifiers and outcomes but no webhook content.
+GitHub webhook content is never first-party telemetry.
 
 ## Run projection
 
@@ -173,6 +161,3 @@ projected only into the child process:
 
 Tokens never appear in arguments, URLs, files, logs, events, or model context,
 and the projection never replaces `HOME`.
-
-Cloud deployment and exact GitHub App registration settings live in
-`paperclip-cloud/docs/github-connector-deploy-bootstrap.md`.

@@ -1,5 +1,4 @@
 import { getPageVisibility, getVisibilityHeaderValue } from "@/lib/page-visibility";
-import { tenantSessionRecovery } from "@/lib/tenant-session-recovery";
 import { readApiJson } from "./response";
 
 const BASE = "/api";
@@ -58,8 +57,6 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
   });
   if (!res.ok) {
     const errorBody = await readApiJson(res);
-    const recovery = tenantSessionRecovery.recoverIfNeeded(res.status, errorBody);
-    if (recovery) return recovery;
     throw new ApiError(
       (errorBody as { error?: string } | null)?.error ?? `Request failed: ${res.status}`,
       res.status,

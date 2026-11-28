@@ -19,7 +19,6 @@ import * as assignmentWakeups from "../services/issue-assignment-wakeup.js";
 import { assertOrgAccess } from "../routes/authz.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { boardMutationGuard } from "../middleware/board-mutation-guard.js";
-import { cloudWarmStandbyMiddleware } from "../middleware/cloud-warm-standby.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 import { createPublicMcpEvents, publicMcpEventDefinitions } from "../services/public-mcp/events.js";
@@ -60,45 +59,6 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     await resetOrganizationState(db);
   });
   afterAll(async () => { await temp?.cleanup(); vi.unstubAllEnvs(); });
-
-  it("keeps public MCP and discovery out of SQL and SPA fallback until Cloud claim", async () => {
-    let standby = true;
-    const app = express();
-    const ui = express.Router();
-    ui.get(/.*/, (_req, res) => res.type("html").send("Paperclip UI"));
-    app.use(cloudWarmStandbyMiddleware(() => standby, express.Router(), ui));
-    app.use(publicMcpIngressRoutes(oauth, vi.fn()));
-    const select = vi.spyOn(db, "select");
-    try {
-      for (const path of [
-        "/mcp/setup", "/mcp/setup.md", "/mcp/paperclip", "/mcp/oauth/authorize",
-        "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp/paperclip",
-        "/.well-known/oauth-authorization-server",
-      ]) {
-        for (const method of ["get", "head"] as const) {
-          expect((await request(app)[method](path).set("authorization", "Bearer unclaimed")).status).toBe(503);
-        }
-      }
-      for (const path of ["/mcp/paperclip", "/mcp/oauth/register", "/mcp/oauth/device_authorization", "/mcp/oauth/token", "/mcp/oauth/revoke"]) {
-        const response = await request(app).post(path).send({});
-        expect(response.status).toBe(503);
-        expect(response.body).toEqual({ error: "workspace_unclaimed" });
-      }
-      // Consent routes still serve the UI shell without resolving a session.
-      expect((await request(app).get("/mcp-connect/request")).status).toBe(200);
-      expect((await request(app).get("/mcp-device")).status).toBe(200);
-      expect(select).not.toHaveBeenCalled();
-      standby = false;
-      const metadata = await request(app).get("/.well-known/oauth-protected-resource/mcp/paperclip");
-      expect(metadata.status).toBe(200);
-      expect(metadata.body.resource).toBe(config.resource);
-      expect(select).toHaveBeenCalled();
-      expect((await request(app).get("/mcp/setup.md")).status).toBe(200);
-      expect((await request(app).post("/mcp/paperclip")).status).toBe(401);
-    } finally {
-      select.mockRestore();
-    }
-  });
 
   async function fixture(role = "member", write = true) {
     const userId = randomUUID();
@@ -408,7 +368,7 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
       actor = candidate;
       expect((await request(app).get("/api/mcp/setup")).status).toBe(401);
     }
-    for (const source of ["session", "cloud_tenant"] as const) {
+    for (const source of ["session"] as const) {
       actor = { type: "board", source, userId: randomUUID() };
       expect((await request(app).get("/api/mcp/setup")).body).toMatchObject({ enabled: true, serverUrl: config.resource });
     }
@@ -574,11 +534,8 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     expect(JSON.stringify(failed.body)).not.toContain("tenant-secret");
     expect(failed.body.result.content[0].text).toContain("could not confirm");
     const pending = await oauth.authorize({ client_id: f.client.client_id, redirect_uri: redirectUri, resource: config.resource, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" });
-    vi.stubEnv("PAPERCLIP_CLOUD_API_ORIGIN", "https://cloud.example.test");
-    try {
-      const described = await request(app).get(`/api/mcp/requests/${pending.split("/").at(-1)}`);
-      expect(described.body.setupUrl).toBe("https://cloud.example.test/orgs/new");
-    } finally { vi.unstubAllEnvs(); }
+    const described = await request(app).get(`/api/mcp/requests/${pending.split("/").at(-1)}`);
+    expect(described.body).not.toHaveProperty("setupUrl");
     const connection = (await oauth.authenticate(f.tokens.access_token)).grant;
     expect((await request(app).delete(`/api/mcp/connections/${connection.id}`)).status).toBe(403);
     expect((await request(app).delete(`/api/mcp/connections/${connection.id}`).set("Origin", config.origin)).status).toBe(204);
@@ -643,7 +600,7 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     }
     await expect(oauth.authorize(input)).resolves.toContain("/mcp-connect/");
   });
-  async function eventFixture(cloudOrigin?: string) {
+  async function eventFixture() {
     const f = await fixture("member", false);
     const principal = await oauth.authenticate(f.tokens.access_token);
     const [task] = await db.insert(issues).values({ title: "Event fixture", status: "todo" }).returning();
@@ -651,13 +608,9 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     const secret = "whsec_" + randomBytes(32).toString("base64");
     const received: Array<{ headers: Headers; body: any }> = [];
     let status = 204;
-    let cloudAllowed = true;
     let goodChallenge = true;
     let duringVerification: (() => Promise<void>) | undefined;
     const fetcher: EventFetch = async (url, init) => {
-      if (cloudOrigin && url === cloudOrigin + "/mcp/paperclip") return cloudAllowed
-        ? Response.json({ result: { structuredContent: { user: { id: f.actor.userId }, connectionId: principal.grant.id } } })
-        : new Response(null, { status: 403 });
       const headers = new Headers(init.headers);
       const body = JSON.parse(String(init.body));
       received.push({ headers, body });
@@ -672,7 +625,7 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
       if (!row || false) throw new McpApiError(404);
       return row;
     };
-    const options = { fetch: fetcher, now: () => clock, ...(cloudOrigin ? { cloudOrigin } : {}) };
+    const options = { fetch: fetcher, now: () => clock };
     const service = createPublicMcpEvents(db, oauth, dispatch, options);
     const input = { name: "paperclip.task.status_changed", arguments: { taskId: task!.id, statuses: ["done"] }, delivery: { mode: "webhook", url: "https://receiver.example/events/" + randomUUID(), secret } };
     const activity = async (action = "issue.updated", details: Record<string, unknown> = { status: "done" }) => {
@@ -681,7 +634,7 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
       return row!;
     };
     return { ...f, principal, task: task!, service, input, received, secret, activity, dispatch, options,
-      advance(ms: number) { clock += ms; }, setStatus(value: number) { status = value; }, denyCloud() { cloudAllowed = false; }, duringVerification(fn: () => Promise<void>) { duringVerification = fn; }, badChallenge() { goodChallenge = false; }, now: () => clock };
+      advance(ms: number) { clock += ms; }, setStatus(value: number) { status = value; }, duringVerification(fn: () => Promise<void>) { duringVerification = fn; }, badChallenge() { goodChallenge = false; }, now: () => clock };
   }
 
   it("discovers MCP 2.0 events, validates metadata/headers, and preserves legacy tools", async () => {
@@ -954,15 +907,7 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     await f.service.unsubscribe(f.principal, f.input);
   });
 
-  it("sends only comment/document references and checks hosted membership on each delivery", async () => {
-    const f = await eventFixture("https://cloud.example");
-    const authority = { token: "fixture-cloud-proof", expiresAt: f.now() + 60_000 };
-    await expect(f.service.subscribe(f.principal, f.input)).rejects.toThrow();
-    const subscription = await f.service.subscribe(f.principal, f.input, authority);
-    expect(new Date(subscription.refreshBefore).getTime()).toBe(authority.expiresAt);
-    await f.activity(); f.denyCloud(); await f.service.tick();
-    expect(f.received.filter(r => r.body.eventId)).toHaveLength(0);
-    await f.service.unsubscribe(f.principal, f.input);
+  it("sends only comment/document references", async () => {
     const g = await eventFixture();
     for (const [name, action, details] of [
       ["paperclip.task.comment_created", "issue.comment_added", { commentId: randomUUID(), body: "private comment" }],

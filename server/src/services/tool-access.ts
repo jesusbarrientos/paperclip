@@ -7,7 +7,6 @@ import { composioAppAccounts, composioAppSetupResult } from "./composio-app-setu
 import { honchoManagedArguments } from "./honcho-connection.js";
 import { defaultConnectionAgentInstructions } from "@paperclipai/shared";
 import { isInsufficientConnectionScope, INSUFFICIENT_CONNECTION_SCOPE_MESSAGE } from "./connection-permission-errors.js";
-import { ASANA_CONNECTOR_SCOPES, isAsanaConnectorProfileId, type AsanaConnectorProfileId } from "@paperclipai/shared";
 import { BROWSER_USE_TOOLS } from "@paperclipai/shared";
 import { browserUseClient, isBrowserUseConnection } from "./browser-use-client.js";
 import { browserUseService } from "./browser-use.js";
@@ -168,21 +167,16 @@ import type {
 } from "@paperclipai/shared";
 import {
   CLASS3_STATIC_LEASE_ALLOWLIST,
-  GITHUB_CONNECTOR_PROFILES,
-  GOOGLE_WORKSPACE_CONNECTOR_PROFILES,
+  GITHUB_APP_OAUTH_SCOPES,
   connectionIntentPayloadSchema,
   credentialConfigPath,
   getAppDefinitionForUrl,
   getAvailableConnectionMethod,
   getAvailableConnectionMethods,
   getConnectableAppDefinition,
-  isGitHubConnectorProfileId,
-  isGoogleWorkspaceConnectorProfileId,
   isToolConnectionAttentionHealth,
   recommendedDefaultsForApp,
   resolveConnectionMethodServerUrl,
-  type GitHubConnectorProfileId,
-  type GoogleWorkspaceConnectorProfileId,
 } from "@paperclipai/shared";
 import {
   checkMcpRemoteHeaderName,
@@ -260,14 +254,12 @@ import {
 import { listConnectionLifecycleEvents } from "./tool-connection-activity.js";
 import { isRetiredComposioConnection, RETIRED_COMPOSIO_MESSAGE } from "@paperclipai/shared";
 import {
-  appWithPaperclipCloudConnectorAvailability,
-  paperclipCloudConnectorCapabilitiesFromEnv,
-  createPaperclipCloudConnector,
-  isPaperclipCloudConnectorStrategy,
-  paperclipCloudConnectorConfigFromEnv,
-  PaperclipCloudConnectorError,
-  type PaperclipCloudConnector,
-} from "./paperclip-cloud-connector.js";
+  instanceGitHubAppService,
+  isInstanceGitHubAppStrategy,
+  InstanceGitHubAppError,
+  INSTANCE_GITHUB_APP_OAUTH_CALLBACK_PATH,
+  type InstanceGitHubAppService,
+} from "./instance-github-app.js";
 import {
   createVercelConnectClient,
   deriveVercelConnectSubject,
@@ -289,8 +281,7 @@ type ActorInfo = {
     | "board_key"
     | "agent_key"
     | "agent_jwt"
-    | "mcp_oauth"
-    | "cloud_tenant";
+    | "mcp_oauth";
 };
 
 const ACTIVE_BROKER_RUN_STATUSES = new Set(["running"]);
@@ -672,9 +663,7 @@ type ToolAccessServiceOptions = {
   /** Smaller reviewed catalog for deterministic discovery fixtures. */
   composioAppToolkits?: readonly string[];
   /** Test seam for the centrally registered Gmail OAuth broker. */
-  paperclipCloudConnector?: PaperclipCloudConnector | null;
-  /** @deprecated Use paperclipCloudConnector. */
-  paperclipIdGmailConnector?: PaperclipCloudConnector | null;
+  instanceGitHubApp?: InstanceGitHubAppService;
   /** Test seam for Vercel Connect without live vendor traffic. */
   vercelConnectClient?: VercelConnectClient | null;
 };
@@ -1025,22 +1014,14 @@ export function googleSheetsRobotEmailFromEnv(
 }
 
 function connectionMethodFor(app: AppDefinition, methodKey?: string | null) {
-  const normalizedMethodKey =
-    app.slug === "gmail" && methodKey === "paperclip-id-oauth"
-      ? "paperclip-draft"
-      : methodKey;
-  // Stored managed connections must remain recognizable for callback, refresh,
-  // and revoke even though static definitions omit instance availability. New
-  // setup passes a definition filtered by signed profiles before reaching here;
-  // the broker independently enforces availability on authorization and refresh.
   const availableMethods = new Set(getAvailableConnectionMethods(app));
   const toolMethods = app.methods.filter(
     (candidate) =>
       candidate.purpose !== "channel" && candidate.transport !== "chat_sdk"
-      && (availableMethods.has(candidate) || isPaperclipCloudConnectorStrategy(candidate.oauthStrategy)),
+      && availableMethods.has(candidate),
   );
-  const method = normalizedMethodKey
-    ? (toolMethods.find((candidate) => candidate.key === normalizedMethodKey) ??
+  const method = methodKey
+    ? (toolMethods.find((candidate) => candidate.key === methodKey) ??
       null)
     : getAvailableConnectionMethod({ ...app, methods: toolMethods }, null);
   if (!method)
@@ -2439,99 +2420,6 @@ export function isGmailToolPermanentlyBlocked(
   );
 }
 
-const GOOGLE_WORKSPACE_READ_TOOLS: Record<string, ReadonlySet<string>> = {
-  gmail: new Set([
-    "get-message",
-    "get-thread",
-    "get-draft",
-    "list-drafts",
-    "list-labels",
-    "search-threads",
-    "list-threads",
-    "search-messages",
-  ]),
-  "google-drive": new Set([
-    "download-file-content",
-    "get-file-metadata",
-    "get-file-permissions",
-    "list-recent-files",
-    "read-file-content",
-    "search-files",
-  ]),
-  "google-docs": new Set(["read-doc"]),
-  "google-sheets": new Set(["get-values", "get-spreadsheet"]),
-  "google-slides": new Set(["read-presentation"]),
-  "google-calendar": new Set([
-    "get-event",
-    "list-calendars",
-    "list-events",
-    "search-events",
-    "suggest-time",
-  ]),
-  "google-chat": new Set([
-    "search-conversations",
-    "list-messages",
-    "search-messages",
-  ]),
-  "google-people": new Set([
-    "search-directory-people",
-    "search-contacts",
-    "get-user-profile",
-  ]),
-  "google-workspace-search": new Set(["search-corpus"]),
-};
-
-function googleWorkspaceToolLeafName(name: string): string {
-  return (name.split(/[.:/]/).pop() ?? name)
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .replace(/_/g, "-")
-    .toLowerCase();
-}
-
-export function isGoogleWorkspaceToolAllowed(
-  profileId: GoogleWorkspaceConnectorProfileId,
-  tool: McpToolDescriptor,
-): boolean {
-  const profile = GOOGLE_WORKSPACE_CONNECTOR_PROFILES[profileId];
-  const toolName = googleWorkspaceToolLeafName(tool.name);
-  const readTools =
-    GOOGLE_WORKSPACE_READ_TOOLS[profile.appSlug] ?? new Set<string>();
-  return (
-    readTools.has(toolName) ||
-    profile.writeTools.some(
-      (writeTool) => googleWorkspaceToolLeafName(writeTool) === toolName,
-    )
-  );
-}
-
-type ManagedConnectorProfileId =
-  GoogleWorkspaceConnectorProfileId | GitHubConnectorProfileId | AsanaConnectorProfileId;
-
-function managedConnectorProfile(value: string | undefined): {
-  id: ManagedConnectorProfileId;
-  provider: "google" | "github" | "asana";
-  scopes: readonly string[];
-} | null {
-  if (value && isAsanaConnectorProfileId(value)) {
-    return { id: value, provider: "asana", scopes: ASANA_CONNECTOR_SCOPES };
-  }
-  if (value && isGoogleWorkspaceConnectorProfileId(value)) {
-    return {
-      id: value,
-      provider: "google",
-      scopes: GOOGLE_WORKSPACE_CONNECTOR_PROFILES[value].scopes,
-    };
-  }
-  if (value && isGitHubConnectorProfileId(value)) {
-    return {
-      id: value,
-      provider: "github",
-      scopes: GITHUB_CONNECTOR_PROFILES[value].scopes,
-    };
-  }
-  return null;
-}
-
 export async function loadGitHubTokenRepositories(
   headers: Record<string, string>,
   request: typeof fetch = fetch,
@@ -3098,30 +2986,7 @@ export function toolAccessService(
   }
   const policySvc = toolAccessPolicyService(db);
   const now = options.now ?? (() => new Date());
-  const configuredCloudConnector =
-    options.paperclipCloudConnector ?? options.paperclipIdGmailConnector;
-  const connectorWasProvided =
-    options.paperclipCloudConnector !== undefined ||
-    options.paperclipIdGmailConnector !== undefined;
-  let cachedCloudConnector = configuredCloudConnector ?? null;
-  const currentCloudConnector = (): PaperclipCloudConnector | null => {
-    if (cachedCloudConnector || connectorWasProvided)
-      return cachedCloudConnector;
-    const config = paperclipCloudConnectorConfigFromEnv();
-    cachedCloudConnector = config
-      ? createPaperclipCloudConnector({ config, now: () => now().getTime() })
-      : null;
-    return cachedCloudConnector;
-  };
-  async function appForConnectionSetup(app: AppDefinition): Promise<AppDefinition> {
-    if (!app.methods.some((method) => isPaperclipCloudConnectorStrategy(method.oauthStrategy))) {
-      return app;
-    }
-    const profiles = connectorWasProvided
-      ? (await currentCloudConnector()?.getCapabilities() ?? [])
-      : await paperclipCloudConnectorCapabilitiesFromEnv();
-    return appWithPaperclipCloudConnectorAvailability(app, profiles);
-  }
+  const instanceApp = options.instanceGitHubApp ?? instanceGitHubAppService(db, { now });
   let nextGitHubContinuitySweepAt = 0;
   const vercelConnect =
     options.vercelConnectClient === undefined
@@ -6956,7 +6821,7 @@ export function toolAccessService(
       response = await sendToolsList(headers);
       if (
         response.status === 401 &&
-        isPaperclipCloudConnectorStrategy(oauthConfig(connection).strategy)
+        isInstanceGitHubAppStrategy(oauthConfig(connection).strategy)
       ) {
         const grant = await vaultGrantForConnection(connection, actor);
         if (grant) {
@@ -7285,7 +7150,7 @@ export function toolAccessService(
       const oauth = asRecord(config.oauth);
       if (
         config.sourceTemplateKey === "github" &&
-        oauth.connectorProfile === "github.code"
+        isInstanceGitHubAppStrategy(oauth.strategy)
       ) {
         const activeGrants = await db
           .select()
@@ -7351,7 +7216,7 @@ export function toolAccessService(
         connection,
         "ok",
         config.sourceTemplateKey === "github" &&
-          oauth.connectorProfile === "github.code"
+          isInstanceGitHubAppStrategy(oauth.strategy)
           ? "GitHub account, installation, and repository access are available."
           : isBrowserUseConnection(connection)
             ? "Browser Use API key is connected."
@@ -7482,25 +7347,6 @@ export function toolAccessService(
       typeof asRecord(connection.config).sourceTemplateKey === "string"
         ? String(asRecord(connection.config).sourceTemplateKey)
         : null;
-    const sourceApp = sourceTemplateKey
-      ? getConnectableAppDefinition(sourceTemplateKey)
-      : null;
-    const sourceMethod = sourceApp
-      ? connectionMethodForConnection(sourceApp, connection)
-      : null;
-    const sourceCapabilityKey = sourceMethod?.capabilityProfile?.key;
-    const googleProfileValue =
-      sourceMethod?.connectorProfile ??
-      sourceApp?.methods.find(
-        (candidate) =>
-          candidate.connectorProfile &&
-          candidate.capabilityProfile?.key === sourceCapabilityKey,
-      )?.connectorProfile;
-    const googleProfile =
-      googleProfileValue &&
-      isGoogleWorkspaceConnectorProfileId(googleProfileValue)
-        ? googleProfileValue
-        : null;
     const quarantineOnRefresh =
       (!refreshOptions.enableAllByDefault || (isRailwayEndpoint(connection.config.url) && existingRows.length > 0)) &&
       shouldQuarantineNewEntries(connection) &&
@@ -7522,10 +7368,8 @@ export function toolAccessService(
         (!existing || changed) &&
         existing?.status !== "disabled" &&
         (!safeDefault || riskLevel !== "read");
-      const providerPermanentlyBlocked = Boolean(
-        googleProfile &&
-        !isGoogleWorkspaceToolAllowed(googleProfile, descriptor),
-      ) || (isRailwayEndpoint(connection.config.url) && isRailwayToolBlocked(descriptor.name));
+      const providerPermanentlyBlocked =
+        isRailwayEndpoint(connection.config.url) && isRailwayToolBlocked(descriptor.name);
       const status = providerPermanentlyBlocked
         ? "disabled"
         : shouldQuarantine
@@ -10445,8 +10289,7 @@ export function toolAccessService(
         | "board_key"
         | "agent_key"
         | "agent_jwt"
-        | "mcp_oauth"
-        | "cloud_tenant";
+        | "mcp_oauth";
       issueId?: string | null;
       heartbeatRunId?: string | null;
     },
@@ -10892,7 +10735,7 @@ export function toolAccessService(
     if (
       connection.authKind === "oauth" &&
       connection.credentialSource === "paperclip_vault" &&
-      isPaperclipCloudConnectorStrategy(oauth.strategy)
+      isInstanceGitHubAppStrategy(oauth.strategy)
     ) {
       const grantOauth = oauthGrantConfig(initialGrant);
       const expiresAt =
@@ -10928,34 +10771,14 @@ export function toolAccessService(
           if (!lease.leaseId) return lease.grant;
           try {
             const grant = lease.grant;
-            const profile = managedConnectorProfile(
-              typeof oauth.connectorProfile === "string"
-                ? oauth.connectorProfile
-                : undefined,
-            );
-            const cloudConnector = currentCloudConnector();
-            const connectorSubject =
-              grant.kind === "agent" && grant.subjectAgentId
-                ? `agent:${grant.subjectAgentId}`
-                : grant.kind === "user" && grant.subjectUserId
-                  ? grant.subjectUserId
-                  : typeof oauth.connectorSubjectUserId === "string"
-                    ? oauth.connectorSubjectUserId
-                    : null;
             const accessRef = grant.credentialSecretRefs.find(
               (ref) => ref.configPath === "oauth.access_token",
             );
             const refreshRef = grant.credentialSecretRefs.find(
               (ref) => ref.configPath === "oauth.refresh_token",
             );
-            if (
-              !profile ||
-              !cloudConnector ||
-              !connectorSubject ||
-              !accessRef ||
-              !refreshRef
-            ) {
-              throw unprocessable("Managed authorization must be reconnected", {
+            if (!accessRef || !refreshRef) {
+              throw unprocessable("GitHub authorization must be reconnected", {
                 code: "oauth_reauthorization_required",
                 setupUrl: connectionSetupUrl(connection),
                 reconnectUrl: connectionReconnectUrl(connection),
@@ -10970,14 +10793,10 @@ export function toolAccessService(
             );
             let credentials;
             try {
-              credentials = await cloudConnector.refresh({
-                subject: connectorSubject,
-                profile: profile.id,
-                refreshToken: refreshSecret.value,
-              });
+              credentials = await instanceApp.refresh(refreshSecret.value);
             } catch (error) {
               if (
-                error instanceof PaperclipCloudConnectorError &&
+                error instanceof InstanceGitHubAppError &&
                 error.code === "REAUTHORIZATION_REQUIRED"
               ) {
                 await db
@@ -10987,7 +10806,7 @@ export function toolAccessService(
                     eq(connectionGrants.id, grant.id),
                   );
                 throw unprocessable(
-                  "Managed authorization must be reconnected",
+                  "GitHub authorization must be reconnected",
                   {
                     code: "oauth_reauthorization_required",
                     setupUrl: connectionSetupUrl(connection),
@@ -11005,7 +10824,7 @@ export function toolAccessService(
               ...(grant.providerTenant ?? {}),
               oauth: {
                 ...withoutOAuthGrantRefreshLease(oauthGrantConfig(grant)),
-                strategy: "paperclip_cloud_connector",
+                strategy: "instance_github_app",
                 accessTokenExpiresAt: credentials.accessTokenExpiresAt,
                 scopes: credentials.scopes,
                 tokenType: credentials.tokenType,
@@ -11422,8 +11241,7 @@ export function toolAccessService(
         | "board_key"
         | "agent_key"
         | "agent_jwt"
-        | "mcp_oauth"
-        | "cloud_tenant";
+        | "mcp_oauth";
       issueId?: string | null;
       heartbeatRunId?: string | null;
     },
@@ -11557,7 +11375,7 @@ export function toolAccessService(
         throw retryError;
       }
     }
-    const { updated, previousGitHub } = await db.transaction(async (tx) => {
+    const updated = await db.transaction(async (tx) => {
       const [currentGrant] = await tx
         .select()
         .from(connectionGrants)
@@ -11605,45 +11423,9 @@ export function toolAccessService(
         )
         .returning();
       if (!updated) throw notFound("GitHub authorization not found");
-      return { updated, previousGitHub };
+      return updated;
     });
 
-    const cloudConnector = currentCloudConnector();
-    const subject =
-      updated.kind === "agent" && updated.subjectAgentId
-        ? `agent:${updated.subjectAgentId}`
-        : updated.kind === "user" && updated.subjectUserId
-          ? updated.subjectUserId
-          : null;
-    if (cloudConnector && subject) {
-      const previous = new Set(previousGitHub?.installationIds ?? []);
-      const current = new Set(metadata.installationIds);
-      await Promise.all([
-        ...metadata.installationIds.map((installationId) =>
-          cloudConnector.setWebhookBinding({
-            subject,
-            id: `${updated.id}_${installationId}`,
-            installationId,
-            connectionId: connection.id,
-            grantId: updated.id,
-            active: true,
-            accessToken,
-          }),
-        ),
-        ...[...previous]
-          .filter((installationId) => !current.has(installationId))
-          .map((installationId) =>
-            cloudConnector.setWebhookBinding({
-              subject,
-              id: `${updated.id}_${installationId}`,
-              installationId,
-              connectionId: connection.id,
-              grantId: updated.id,
-              active: false,
-            }),
-          ),
-      ]);
-    }
     return updated;
   }
 
@@ -11672,7 +11454,7 @@ export function toolAccessService(
       const oauth = asRecord(config.oauth);
       if (
         config.sourceTemplateKey !== "github" ||
-        oauth.connectorProfile !== "github.code" ||
+        !isInstanceGitHubAppStrategy(oauth.strategy) ||
         !grant.providerTenant?.github
       )
         return false;
@@ -11753,7 +11535,7 @@ export function toolAccessService(
     if (input.galleryKey && !definition)
       throw notFound("Tool app gallery entry not found");
 
-    const galleryEntry = definition ? await appForConnectionSetup(definition) : null;
+    const galleryEntry = definition;
 
     let existingApplication: typeof toolApplications.$inferSelect | null = null;
     let requestedResumeConnection: typeof toolConnections.$inferSelect | null =
@@ -12225,22 +12007,17 @@ export function toolAccessService(
           ...(galleryEntry.slug === "posthog" ? { safeDefault: true } : {}),
         }
       : { ...baseConfig, quarantineNewEntries: false, unverifiedServer: true };
-    if (method && isPaperclipCloudConnectorStrategy(method.oauthStrategy)) {
-      const connectorProfile = method.connectorProfile;
-      const profile = managedConnectorProfile(connectorProfile);
-      if (!profile)
-        throw badRequest("This app has an invalid managed connector profile");
+    if (method && isInstanceGitHubAppStrategy(method.oauthStrategy)) {
       config.oauth = {
         strategy: method.oauthStrategy,
-        provider: profile.provider,
-        connectorProfile: profile.id,
+        provider: "github",
         resource: method.defaults?.serverUrl,
-        scopes: [...profile.scopes],
+        scopes: [...GITHUB_APP_OAUTH_SCOPES],
       };
       config.quarantineNewEntries = true;
     }
     const acceptsCustomerOAuthClient =
-      remoteMcpConnector || (method?.auth === "oauth" && method.ownershipModes.includes("customer"));
+      remoteMcpConnector || (method?.auth === "oauth" && !method.oauthStrategy && method.ownershipModes.includes("customer"));
     if (galleryEntry && input.oauthClient && !acceptsCustomerOAuthClient) {
       throw badRequest(
         `${galleryEntry.name} does not accept customer-owned OAuth client credentials`,
@@ -12354,11 +12131,7 @@ export function toolAccessService(
         : requestedGrantKind === "agent"
           ? "per_agent"
           : "shared";
-    const connectionOwnership = isPaperclipCloudConnectorStrategy(
-      method?.oauthStrategy,
-    )
-      ? "platform_shared"
-      : "customer";
+    const connectionOwnership = "customer" as const;
     let applicationRow: typeof toolApplications.$inferSelect | null = null;
     let connectionRow: typeof toolConnections.$inferSelect | null = null;
     let revivedConnectionPrevious: typeof toolConnections.$inferSelect | null =
@@ -14096,22 +13869,9 @@ export function toolAccessService(
     }
     if (
       galleryMethod &&
-      isPaperclipCloudConnectorStrategy(galleryMethod.oauthStrategy)
+      isInstanceGitHubAppStrategy(galleryMethod.oauthStrategy)
     ) {
-      const connectorProfile = galleryMethod.connectorProfile;
-      const managedProfile = managedConnectorProfile(connectorProfile);
-      if (!managedProfile)
-        throw badRequest("This app has an invalid managed connector profile");
-      const providerName = galleryEntry?.name ?? "Google Workspace";
-      const cloudConnector = currentCloudConnector();
-      if (!cloudConnector) {
-        throw unprocessable(
-          `${providerName} connections through Paperclip are not available on this instance yet`,
-          {
-            code: "paperclip_cloud_connector_unavailable",
-          },
-        );
-      }
+      const providerName = galleryEntry?.name ?? "GitHub";
       const binding = starterBinding;
       if (!binding.actorType || !binding.actorId) {
         throw forbidden(
@@ -14140,36 +13900,41 @@ export function toolAccessService(
         .delete(toolOauthStates)
         .where(lt(toolOauthStates.expiresAt, now()));
       const state = randomOauthToken();
-      const returnUri = new URL(input.redirectUri);
-      returnUri.pathname = "/api/tools/oauth/cloud-connector/callback";
-      returnUri.search = "";
-      returnUri.hash = "";
-      const session = await cloudConnector.startAuthorization({
-        subject: authorizationSubjectAgentId
-          ? `agent:${authorizationSubjectAgentId}`
-          : subjectUserId!,
-        profile: managedProfile.id,
-        returnUri: returnUri.toString(),
-        returnState: state,
-      });
-      const remoteExpiry = new Date(session.expiresAt);
-      const expiresAt = Number.isFinite(remoteExpiry.getTime())
-        ? new Date(
-            Math.min(remoteExpiry.getTime(), now().getTime() + 10 * 60 * 1000),
-          )
-        : new Date(now().getTime() + 10 * 60 * 1000);
+      const callbackUri = new URL(input.redirectUri);
+      callbackUri.pathname = INSTANCE_GITHUB_APP_OAUTH_CALLBACK_PATH;
+      callbackUri.search = "";
+      callbackUri.hash = "";
+      let authorization;
+      try {
+        authorization = await instanceApp.startAuthorization({
+          state,
+          redirectUri: callbackUri.toString(),
+        });
+      } catch (error) {
+        if (
+          error instanceof InstanceGitHubAppError &&
+          error.code === "INSTANCE_GITHUB_APP_NOT_CONFIGURED"
+        ) {
+          throw unprocessable(
+            "The GitHub App for this instance is not registered yet. An instance admin must register it first.",
+            { code: "instance_github_app_not_configured" },
+          );
+        }
+        throw error;
+      }
+      const expiresAt = new Date(now().getTime() + 10 * 60 * 1000);
       await db.insert(toolOauthStates).values({
         state,
         connectionId: connection.id,
-        // Paperclip Cloud owns PKCE for this flow. The local state row remains the
-        // single-use browser correlator and never stores broker token material.
-        codeVerifier: "paperclip-cloud-connector",
+        // GitHub App user-to-server OAuth does not use PKCE with the client
+        // secret flow. The state row is the single-use browser correlator.
+        codeVerifier: "instance-github-app",
         createdByActorType: binding.actorType,
         createdByActorId: binding.actorId,
         createdBySessionId: binding.sessionId,
         subjectUserId,
         subjectAgentId: authorizationSubjectAgentId,
-        requestedScopes: [...managedProfile.scopes],
+        requestedScopes: [...GITHUB_APP_OAUTH_SCOPES],
         returnTo: input.returnTo,
         issueId: intentLink?.issueId ?? input.issueId,
         interactionId: intentLink?.id,
@@ -14177,16 +13942,10 @@ export function toolAccessService(
       });
       return {
         connectionId: connection.id,
-        provider: managedProfile.provider,
-        authorizationUrl: session.authorizationUrl,
+        provider: "github",
+        authorizationUrl: authorization.authorizationUrl,
         expiresAt: expiresAt.toISOString(),
-        ...(session.handoff ? { handoff: session.handoff } : {}),
-        issuer:
-          managedProfile.provider === "github"
-            ? "https://github.com"
-            : managedProfile.provider === "asana"
-              ? "https://app.asana.com"
-              : "https://accounts.google.com",
+        issuer: "https://github.com",
         resource: galleryMethod.defaults?.serverUrl ?? null,
         registrationSource: null,
       };
@@ -14723,20 +14482,20 @@ export function toolAccessService(
     return finished;
   }
 
-  async function completePaperclipCloudConnectorCallback(input: {
+  async function completeInstanceGitHubAppCallback(input: {
     state: string;
-    claimId?: string | null;
+    code?: string | null;
+    redirectUri: string;
     error?: string | null;
     actor?: ActorInfo;
   }): Promise<ConnectToolAppResult> {
-    // Keep the local state live until the sealed claim is in the durable vault.
-    // The broker binds repeat claim requests to this stable state value, so a
-    // transient broker, database, or secret-store failure can retry safely.
+    // Keep the local state live until the token exchange is in the durable
+    // vault. A transient GitHub, database, or secret-store failure can retry.
     const stateRow = await validateOAuthState(input.state, input.actor);
     let connection = await getConnectionRow(
       stateRow.connectionId,
     );
-    const preCloudCallbackLifecycle = {
+    const preCallbackLifecycle = {
       status: connection.status,
       enabled: connection.enabled,
     };
@@ -14757,7 +14516,7 @@ export function toolAccessService(
     const method = galleryEntry
       ? connectionMethodForConnection(galleryEntry, connection)
       : null;
-    const providerName = galleryEntry?.name ?? "Google Workspace";
+    const providerName = galleryEntry?.name ?? "GitHub";
     if (input.error) {
       const consumedState = await consumeOAuthState(input.state, input.actor);
       await rejectPendingOAuthInteraction(consumedState, input.actor);
@@ -14768,63 +14527,46 @@ export function toolAccessService(
           code:
             input.error === "access_denied"
               ? "oauth_authorization_denied"
-              : "paperclip_cloud_connector_failed",
+              : "instance_github_app_failed",
         },
       );
     }
-    if (!input.claimId)
+    if (!input.code)
       throw badRequest(
-        `${providerName} callback is missing a claim identifier`,
+        `${providerName} callback is missing an authorization code`,
       );
-    const cloudConnector = currentCloudConnector();
-    if (!cloudConnector) {
-      throw unprocessable(
-        `${providerName} connections through Paperclip are not available on this instance yet`,
-        {
-          code: "paperclip_cloud_connector_unavailable",
-        },
-      );
-    }
     const subjectUserId = stateRow.subjectUserId;
     const subjectAgentId = stateRow.subjectAgentId;
     if (
       !method ||
-      !isPaperclipCloudConnectorStrategy(method.oauthStrategy) ||
+      !isInstanceGitHubAppStrategy(method.oauthStrategy) ||
       (!subjectUserId && !subjectAgentId)
     ) {
       throw badRequest(
-        "OAuth state does not belong to a managed connector flow",
+        "OAuth state does not belong to a GitHub App flow",
       );
     }
-    const connectorProfile = method.connectorProfile;
-    const profile = managedConnectorProfile(connectorProfile);
-    if (!profile) throw badRequest("Managed connector profile is invalid");
-    const connectorSubject = subjectAgentId
-      ? `agent:${subjectAgentId}`
-      : subjectUserId!;
-    const credentials = await cloudConnector.claim({
-      subject: connectorSubject,
-      profile: profile.id,
-      claimId: input.claimId,
-      redemptionId: input.state,
-    });
+    let credentials;
+    try {
+      credentials = await instanceApp.exchangeCode({
+        code: input.code,
+        redirectUri: input.redirectUri,
+      });
+    } catch (error) {
+      if (error instanceof InstanceGitHubAppError) {
+        throw unprocessable(
+          `${providerName} authorization did not complete. Start a new ${providerName} connection to try again.`,
+          { code: "instance_github_app_failed" },
+        );
+      }
+      throw error;
+    }
     const refreshToken = credentials.refreshToken;
-    if ((profile.provider === "google" || profile.provider === "asana") && !refreshToken) {
-      throw unprocessable(
-        `${providerName} did not return offline access. Reconnect and grant the requested permissions.`,
-        {
-          code: "oauth_refresh_missing",
-        },
-      );
-    }
-    const githubMetadata =
-      profile.provider === "github"
-        ? await loadGitHubGrantMetadata(
-            credentials.accessToken,
-            fetch,
-            credentials.appSlug,
-          )
-        : null;
+    const githubMetadata = await loadGitHubGrantMetadata(
+      credentials.accessToken,
+      fetch,
+      credentials.appSlug,
+    );
     const authorizingUserId =
       subjectUserId ??
       (stateRow.createdByActorType === "user"
@@ -14968,10 +14710,10 @@ export function toolAccessService(
       ];
       const grantValues = {
         providerTenant: {
-          name: githubMetadata?.login ?? providerName,
-          externalId: credentials.subject,
+          name: githubMetadata.login,
+          externalId: githubMetadata.userId,
           oauth: {
-            strategy: "paperclip_cloud_connector",
+            strategy: "instance_github_app",
             accessTokenExpiresAt: credentials.accessTokenExpiresAt,
             scopes: credentials.scopes,
             tokenType: credentials.tokenType,
@@ -14982,7 +14724,7 @@ export function toolAccessService(
               ? { refreshedAt: now().toISOString() }
               : {}),
           },
-          ...(githubMetadata ? { github: githubMetadata } : {}),
+          github: githubMetadata,
         },
         credentialSecretRefs,
         status: "active" as const,
@@ -15011,13 +14753,12 @@ export function toolAccessService(
         ...connection.config,
         oauth: {
           ...oauthConfig(connection),
-          strategy: "paperclip_cloud_connector",
+          strategy: "instance_github_app",
           provider: galleryEntry?.slug,
-          connectorProfile,
-          connectorSubjectUserId: subjectUserId,
-          connectorSubjectAgentId: subjectAgentId,
+          subjectUserId,
+          subjectAgentId,
           resource: method.defaults?.serverUrl,
-          scopes: [...profile.scopes],
+          scopes: [...GITHUB_APP_OAUTH_SCOPES],
         },
       };
       [connection] = await tx
@@ -15094,11 +14835,9 @@ export function toolAccessService(
           .where(eq(issueThreadInteractions.id, stateRow.interactionId));
       }
     });
-    // The transaction above committed the connection's lifecycle write; a
-    // Paperclip Cloud connector callback is the managed variant of an OAuth
-    // callback completion.
-    emitConnectionUpdated(connection, preCloudCallbackLifecycle, "oauth_callback");
-    if (githubMetadata) {
+    // The transaction above committed the connection's lifecycle write.
+    emitConnectionUpdated(connection, preCallbackLifecycle, "oauth_callback");
+    {
       const [githubGrant] = await db
         .select({ id: connectionGrants.id })
         .from(connectionGrants)
@@ -15118,19 +14857,6 @@ export function toolAccessService(
         )
         .limit(1);
       if (!githubGrant) throw new Error("GitHub grant was not persisted");
-      await Promise.all(
-        githubMetadata.installationIds.map((installationId) =>
-          cloudConnector.setWebhookBinding({
-            subject: connectorSubject,
-            id: `${githubGrant.id}_${installationId}`,
-            installationId,
-            connectionId: connection.id,
-            grantId: githubGrant.id,
-            active: true,
-            accessToken: credentials.accessToken,
-          }),
-        ),
-      );
     }
     const refresh = await refreshCatalog(connection.id, input.actor, {
       enableAllByDefault: false,
@@ -16687,7 +16413,7 @@ export function toolAccessService(
 
     peekOAuthState,
 
-    completePaperclipCloudConnectorCallback,
+    completeInstanceGitHubAppCallback,
 
     completeVercelConnectCallback,
 
@@ -17023,7 +16749,7 @@ export function toolAccessService(
       if (legacyShared && !grantId) return resolveCredentialHeaders(connection, actor);
       let grant = grantId ? allowed.find(candidate => candidate.id === grantId) : allowed.length === 1 ? allowed[0] : undefined;
       if (!grant) throw forbidden("Choose an active GitHub authorization you can use.");
-      if (asRecord(asRecord(connection.config).oauth).connectorProfile === "github.code") {
+      if (isInstanceGitHubAppStrategy(asRecord(asRecord(connection.config).oauth).strategy)) {
         grant = await refreshOAuthGrantCredentials({ connectionId, grantId: grant.id, actor, forceRefresh });
       }
       const ref = grant.credentialSecretRefs.find(ref => ref.configPath === "oauth.access_token" || /authorization|token|api_key/i.test(ref.configPath));
@@ -17116,8 +16842,9 @@ export function toolAccessService(
             }>;
             if (
               initialGrant &&
-              asRecord(asRecord(connection.config).oauth).connectorProfile ===
-                "github.code"
+              isInstanceGitHubAppStrategy(
+                asRecord(asRecord(connection.config).oauth).strategy,
+              )
             ) {
               const grant = await refreshManagedGitHubGrantAccess(
                 connection,
@@ -17775,13 +17502,10 @@ export function toolAccessService(
           }
         }
       } else if (
-        isPaperclipCloudConnectorStrategy(oauthConfig(connection).strategy)
+        isInstanceGitHubAppStrategy(oauthConfig(connection).strategy)
       ) {
-        // Google revocation is client-wide for a user. The managed Workspace
-        // profiles intentionally share one Paperclip-owned client, so revoking
-        // one token here could invalidate unrelated Gmail, Drive, and Calendar
-        // grants. A per-profile removal is therefore local-only. A future
-        // provider-level disconnect must warn that it removes every profile.
+        // The GitHub App authorization stays listed in the user's GitHub
+        // settings until they revoke it there; removing the grant is local-only.
         providerRevocation = "local_only_shared_client";
       }
       const grant = await db.transaction(async (tx) => {

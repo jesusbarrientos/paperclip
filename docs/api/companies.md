@@ -28,9 +28,7 @@ POST /api/organization
 ```
 
 Only valid during onboarding, while the instance has no organization yet. Once
-an organization exists the request is rejected. On a Paperclip Cloud-managed
-instance it returns `403` with `code: "cloud_managed"`.
-
+an organization exists the request is rejected. 
 ## Update Organization
 
 ```

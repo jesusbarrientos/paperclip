@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MEMORY_CONNECTOR_IDS, isMemoryConnectorId } from "./memory-connectors.js";
 import { getConnectableAppDefinition, credentialConfigPath } from "./app-definitions.js";
-import { INSTANCE_FEATURE_CATALOG } from "./feature-catalog.js";
 import { instanceExperimentalSettingsSchema, patchInstanceExperimentalSettingsSchema } from "./validators/instance.js";
 
 describe("experimental memory connectors", () => {
@@ -9,7 +8,6 @@ describe("experimental memory connectors", () => {
     expect(instanceExperimentalSettingsSchema.parse({}).enableMemoryConnectors).toBe(false);
     expect(patchInstanceExperimentalSettingsSchema.parse({})).not.toHaveProperty("enableMemoryConnectors");
     expect(patchInstanceExperimentalSettingsSchema.parse({ enableMemoryConnectors: true })).toEqual({ enableMemoryConnectors: true });
-    expect(INSTANCE_FEATURE_CATALOG.enableMemoryConnectors).toMatchObject({ tier: "managed", selfHostedDefault: false, cloudDefault: false });
     expect(isMemoryConnectorId("notion")).toBe(false);
   });
   it.each(MEMORY_CONNECTOR_IDS)("has a supported, branded %s setup method", (slug) => {

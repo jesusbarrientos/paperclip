@@ -2,9 +2,9 @@ import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } fr
 /**
  * The instance-side durable receipt for normalized connector events.
  *
- * Cloud remains the delivery queue. This table makes applying a leased event
- * transactional and idempotent when a lease expires before its acknowledgement
- * reaches Cloud. Raw provider webhook bodies must never be stored here.
+ * GitHub redelivers a webhook when it does not receive a 2xx in time. This table
+ * makes applying a delivery transactional and idempotent across redeliveries
+ * and replicas. Raw provider webhook bodies must never be stored here.
  */
 export const connectionEventDeliveries = pgTable(
   "connection_event_deliveries",

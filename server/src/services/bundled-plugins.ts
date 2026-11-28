@@ -7,11 +7,8 @@ import { assertDistributionManifestCapabilities, readDistributionPluginCatalog, 
 /**
  * Bundled plugin auto-provisioning.
  *
- * Managed-cloud instances receive a `plugins.autoInstall` key list through
- * `PAPERCLIP_MANAGED_CONFIG` (parsed fail-closed at startup — see
- * `managed-config.ts`). Each key maps to a plugin bundled into
- * the release image under the bundled catalog root. Nobody "installs" on a
- * managed instance: the control plane provisions, tenants use.
+ * Each auto-install key maps to a plugin bundled into the release image under
+ * the bundled catalog root.
  *
  * Two distinct failure postures, deliberately split:
  *
@@ -29,8 +26,7 @@ import { assertDistributionManifestCapabilities, readDistributionPluginCatalog, 
  *    degraded boot (one provider unavailable) is strictly preferable to a
  *    crash loop across a fleet.
  *
- * Removal of a key from `autoInstall` stops future installs but never
- * auto-uninstalls: there is intentionally no uninstall
+ * Removal of a key stops future installs but never auto-uninstalls: there is intentionally no uninstall
  * path anywhere in this module.
  */
 
@@ -43,7 +39,7 @@ export const DEFAULT_BUNDLED_CATALOG_ROOT = "/app/packages/plugins";
 export const BUNDLED_CATALOG_ROOT_ENV_VAR = "PAPERCLIP_BUNDLED_PLUGIN_ROOT";
 
 export interface BundledPluginCatalogEntry {
-  /** Key the managed config's `plugins.autoInstall` list uses. */
+  /** Key identifying the bundle in the auto-install list. */
   key: string;
   /** Manifest id / registry `pluginKey` the bundle installs as. */
   pluginKey: string;
@@ -58,9 +54,8 @@ export interface BundledPluginCatalogEntry {
 }
 
 /**
- * The positive allowlist of plugins the control plane may auto-provision.
- * Keys outside this table can never be installed through this path,
- * regardless of what the managed config document says.
+ * The positive allowlist of plugins that may be auto-provisioned.
+ * Keys outside this table can never be installed through this path.
  */
 export const BUNDLED_PLUGIN_CATALOG: readonly BundledPluginCatalogEntry[] = [
   {

@@ -1,5 +1,5 @@
 import { Router, type Request } from "express";
-import { organizations, type Db } from "@paperclipai/db";
+import type { Db } from "@paperclipai/db";
 import {
   patchInstanceSettingsSchema,
   patchInstanceExperimentalSettingsSchema,
@@ -7,16 +7,10 @@ import {
   startTaskDrainRequestSchema,
 } from "@paperclipai/shared";
 import { forbidden } from "../errors.js";
-import {
-  cloudTenantPrimaryCompanyId,
-  getCloudStackContext,
-  isCloudManagedInstance,
-} from "../services/cloud-instance.js";
 import { getHiddenSettings } from "../services/settings-visibility.js";
 import { validate } from "../middleware/validate.js";
 import { logger } from "../middleware/logger.js";
 import {
-  companyService,
   heartbeatService,
   instanceSettingsService,
   logActivity,
@@ -47,8 +41,7 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
 
 /**
  * Floor writes to operator-hidden settings. Same-value writes pass so clients
- * that echo a full GET response keep working (the executionMode precedent);
- * only a write that would actually change a hidden setting is rejected.
+ * that echo a full GET response keep working; only a write that would actually change a hidden setting is rejected.
  */
 async function assertNoHiddenSettingChanges(
   body: Record<string, unknown>,
@@ -140,26 +133,7 @@ export function instanceSettingsRoutes(db: Db) {
           typeof req.body.defaultEnvironmentId === "string" ? req.body.defaultEnvironmentId : null,
         );
       }
-      // An explicit tenant write of the instance default reclassifies its
-      // attribution: whatever the default becomes — including a deliberate
-      // re-selection of the managed sandbox row — it is tenant-chosen, so
-      // the reconciliation stamp marker must not survive to let a later
-      // managed-sandbox-only mode-off pass mistake the tenant's choice for a
-      // stamp and revert it. The marker clear and the settings write commit
-      // in ONE transaction, so no partial failure can desync attribution
-      // from the default (neither a stale stamp on a tenant choice, nor a
-      // reconciliation default that lost its marker and can never revert).
-      const writesDefault = Object.prototype.hasOwnProperty.call(req.body, "defaultEnvironmentId");
-      const managedSandbox = writesDefault
-        ? await environments.findManagedSandboxEnvironment(undefined, { includeArchived: true })
-        : null;
-      const updated = await db.transaction(async (tx) => {
-        if (managedSandbox?.metadata?.managedDefaultStamped === true) {
-          const { managedDefaultStamped: _cleared, ...remainingMetadata } = managedSandbox.metadata;
-          await environments.update(managedSandbox.id, { metadata: remainingMetadata }, { db: tx });
-        }
-        return svc.update(req.body, { db: tx });
-      });
+      const updated = await svc.update(req.body);
       const actor = getActorInfo(req);
       await logActivity(db, {
         actorType: actor.actorType,
@@ -191,24 +165,6 @@ export function instanceSettingsRoutes(db: Db) {
     validate(patchInstanceGeneralSettingsSchema),
     async (req, res) => {
       assertCanManageInstanceSettings(req);
-      // Floor: on cloud-managed instances the execution mode is pinned by the
-      // platform (the execution-policy bootstrap writes it at boot). No
-      // instance admin — including a computed owner-admin — may change it: a
-      // forced provider switch would strand runs on a provider the platform
-      // never provisioned. Same-value writes pass so settings forms that echo
-      // the full general-settings object keep working. Absent and "any" both
-      // mean unrestricted, so they compare equal.
-      if (
-        isCloudManagedInstance() &&
-        Object.prototype.hasOwnProperty.call(req.body, "executionMode")
-      ) {
-        const current = await svc.getGeneral();
-        if ((req.body.executionMode ?? "any") !== (current.executionMode ?? "any")) {
-          throw forbidden("executionMode is platform-managed on cloud-managed instances", {
-            code: "execution_mode_platform_managed",
-          });
-        }
-      }
       const hidden = getHiddenSettings();
       await assertNoHiddenSettingChanges(
         req.body,
@@ -373,79 +329,6 @@ logActivity(tx as unknown as Db, {
       return wasActive;
     });
     res.json({ wasActive });
-  });
-
-  // Cloud lifecycle read-back: the harness answers a tenant's archive
-  // doorbell by asking this instance what the Cloud-pinned primary
-  // company's status actually is, so the shared-token doorbell can stay a
-  // hint (see cloud-lifecycle-sync.ts). Reached by the harness with a
-  // `lifecycle:read` Cloud control assertion. Instance-admin only for
-  // humans: the response summarizes lifecycle state across EVERY company
-  // on the instance, which a board member scoped to one company must not
-  // be able to infer.
-  router.get("/instance/lifecycle", async (req, res) => {
-    assertCanManageInstanceSettings(req);
-    const stackId = getCloudStackContext()?.stackId;
-    if (!stackId) {
-      res.status(404).json({ error: "not_cloud_managed" });
-      return;
-    }
-    const primaryCompanyId = cloudTenantPrimaryCompanyId(stackId);
-    const rows = await db
-      .select({ id: organizations.id, status: organizations.status })
-      .from(organizations);
-    const primary = rows.find((row) => row.id === primaryCompanyId);
-    res.json({
-      primaryCompanyId,
-      primaryCompanyStatus: primary?.status ?? "missing",
-      otherUnarchivedCompanyCount: rows.filter(
-        (row) => row.id !== primaryCompanyId && row.status !== "archived",
-      ).length,
-    });
-  });
-
-  // Cloud restore counterpart: "Resume organization" on a stack that was
-  // archived because its primary company was archived must bring the
-  // company back too, or the tenant's next doorbell would re-archive the
-  // stack the customer just resumed. Idempotent: a primary company that is
-  // not archived reports changed:false. Reached by the harness with a
-  // `lifecycle:unarchive-primary` control assertion; instance admins hold
-  // the same power through PATCH /api/organization already.
-  router.post("/instance/lifecycle/unarchive-primary", async (req, res) => {
-    assertCanManageInstanceSettings(req);
-    const stackId = getCloudStackContext()?.stackId;
-    if (!stackId) {
-      res.status(404).json({ error: "not_cloud_managed" });
-      return;
-    }
-    const primaryCompanyId = cloudTenantPrimaryCompanyId(stackId);
-    const companySvc = companyService(db);
-    const existing = await companySvc.getById(primaryCompanyId);
-    if (!existing) {
-      res.status(404).json({ error: "primary_company_not_found" });
-      return;
-    }
-    if (existing.status !== "archived") {
-      res.json({ status: existing.status, changed: false });
-      return;
-    }
-    // Attribution: only the harness's synthetic cloud_control actor logs
-    // as the Cloud system identity; a human instance admin calling this
-    // endpoint is recorded as themselves, exactly like an in-product
-    // unarchive.
-    const actor = req.actor.source === "cloud_control"
-      ? { actorType: "system" as const, actorId: "paperclip-cloud", agentId: null, runId: null }
-      : (() => {
-          const info = getActorInfo(req);
-          return {
-            actorType: info.actorType,
-            actorId: info.actorId,
-            agentId: info.agentId,
-            runId: info.runId,
-          };
-        })();
-    const updated = await companySvc.update(primaryCompanyId, { status: "active" }, actor);
-    res.json({ status: updated?.status ?? "active", changed: true });
   });
 
   return router;

@@ -1060,9 +1060,6 @@ Every endpoint in section 10 is implicitly scoped to the instance's single organ
 
 Listing, archiving, and deleting companies are not part of the API, and neither is `/admin/users/:userId/company-access`.
 
-On a Paperclip Cloud-managed instance, `POST /organization` returns `403` with
-code `cloud_managed`; the trusted-header provisioning path and the organization
-import routes remain the only organization-creation paths there.
 
 ## 10.1.1 Organization navigation and Cloud invitations
 

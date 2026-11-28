@@ -52,7 +52,6 @@ export function distributionPluginsRoot(catalogRoot: string): string {
 export function distributionPluginActivationGuard(
   catalogRoot: string,
   entries: readonly DistributionPlugin[],
-  selectedKeys: readonly string[] | null,
 ) {
   const root = distributionPluginsRoot(catalogRoot);
   return (input: { pluginKey?: string; packageRoot: string; installedPackagePath?: string | null; manifest?: PaperclipPluginManifestV1; previousManifest?: PaperclipPluginManifestV1 }) => {
@@ -71,7 +70,7 @@ export function distributionPluginActivationGuard(
     const installedRelative = input.installedPackagePath ? path.relative(root, path.resolve(input.installedPackagePath)) : null;
     const installedInside = installedRelative !== null && (installedRelative === "" || (!installedRelative.startsWith("..") && !path.isAbsolute(installedRelative)));
     if (!inside && !installedInside && !entry) return;
-    if (!entry || (selectedKeys !== null && !selectedKeys.includes(entry.key)) || packageRoot !== entry.localPath) {
+    if (!entry || packageRoot !== entry.localPath) {
       throw new Error("Distribution plugin is absent or not selected in this deployment");
     }
     if (input.manifest && (input.manifest.id !== entry.pluginKey || input.manifest.version !== entry.version)) {

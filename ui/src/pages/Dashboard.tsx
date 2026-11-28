@@ -115,11 +115,6 @@ export function Dashboard() {
   // to show. The banner below already says so and offers a link; this takes
   // the customer there instead of asking them to notice.
   //
-  // It also closes the gap a Cloud-provisioned stack falls into. Cloud creates
-  // the company before the tenant boots, so the companyless redirect never
-  // fires and a seeded customer lands here, on an empty dashboard, straight
-  // out of signup.
-  //
   // Opened as the dialog rather than navigated to: the wizard is already
   // mounted globally, so there is no route to race and no redirect to loop.
   // Placed with the other hooks — the early returns below mean anything

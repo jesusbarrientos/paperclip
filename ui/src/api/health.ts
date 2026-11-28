@@ -1,5 +1,4 @@
 import type { ServerInfoSnapshot } from "@paperclipai/shared";
-import { tenantSessionRecovery } from "@/lib/tenant-session-recovery";
 import { ApiError } from "./client";
 import { ApiUnavailableError, readApiJson } from "./response";
 
@@ -17,14 +16,6 @@ export type DevServerHealthStatus = {
   lastRestartAt: string | null;
 };
 
-export type CloudInstanceHealthStatus = {
-  managed: true;
-  managedBy: "paperclip-cloud";
-  stackSlug: string | null;
-  stackDisplayName?: string;
-  cloudBaseUrl: string | null;
-};
-
 export type HealthStatus = {
   status: "ok" | "starting";
   version?: string;
@@ -36,13 +27,10 @@ export type HealthStatus = {
   authReady?: boolean;
   bootstrapStatus?: "ready" | "bootstrap_pending";
   bootstrapInviteActive?: boolean;
-  /** The unclaimed Cloud app is ready; this response did not probe SQL. */
-  warmStandby?: boolean;
   features?: {
   };
   serverInfo?: ServerInfoSnapshot;
   devServer?: DevServerHealthStatus;
-  cloud?: CloudInstanceHealthStatus;
   /**
    * Settings surfaces hidden by the hosting operator (keys from the shared
    * settings-visibility registry). Absent when nothing is hidden.
@@ -59,8 +47,6 @@ export const healthApi = {
     });
     const payload = await readApiJson<HealthStatus & { error?: string } | null>(res);
     if (!res.ok) {
-      const recovery = tenantSessionRecovery.recoverIfNeeded(res.status, payload);
-      if (recovery) return recovery;
       throw new ApiError(payload?.error ?? `Failed to load health (${res.status})`, res.status, payload);
     }
     // Startup recovery can still serve sign-in and deployment metadata.
@@ -75,8 +61,6 @@ export const healthApi = {
     });
     if (!res.ok) {
       const payload = await res.json().catch(() => null) as { error?: string } | null;
-      const recovery = tenantSessionRecovery.recoverIfNeeded(res.status, payload);
-      if (recovery) return recovery;
       throw new Error(payload?.error ?? `Failed to request restart (${res.status})`);
     }
   },

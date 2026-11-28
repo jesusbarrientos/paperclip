@@ -3,7 +3,7 @@ import { INSTANCE_FEATURE_KEYS, type InstanceFeatureKey } from "./feature-catalo
 /**
  * Operator-configurable settings visibility.
  *
- * A hosting operator (a managed cloud, an internal shared server) can hide
+ * A hosting operator (an internal shared server) can hide
  * settings surfaces that do not apply to their deployment by setting the
  * `PAPERCLIP_HIDDEN_SETTINGS` environment variable to a comma-separated
  * list of keys from this registry. An experimental wildcard with named

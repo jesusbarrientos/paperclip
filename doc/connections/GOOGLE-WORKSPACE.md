@@ -20,7 +20,7 @@ Workspace Search.
 
 Google's hosted Workspace MCP servers are Developer Preview services. The app
 cards remain independent even when several services use the same customer-owned
-Google OAuth client or the same Paperclip Cloud broker deployment.
+Google OAuth client.
 
 ## Temporary Connections page visibility hold
 
@@ -55,10 +55,9 @@ Enrollment does not authorize every user of an OAuth client. Additional tester
 emails and Cloud projects must be added through Google's member request forms.
 Google's preview terms also prohibit making a pre-GA integration available to
 end users outside the enrolled company or domain unless Google grants explicit
-permission. Consequently, Paperclip-managed Google OAuth is limited to
-registered internal testers during preview. Other companies must enroll their
-own Workspace testers and Cloud project and use a customer-owned OAuth app until
-Google makes Workspace MCP generally available.
+permission. Consequently, each company must enroll its own Workspace testers and
+Cloud project and use its own OAuth app until Google makes Workspace MCP generally
+available.
 
 ## App matrix
 
@@ -74,16 +73,8 @@ Google makes Workspace MCP generally available.
 | Google People | `https://people.googleapis.com/mcp/v1` | Read contacts |
 | Google Workspace Search | `https://workspacemcp.googleapis.com/mcp/v1` | Search Workspace |
 
-The setup flow asks for the capability first. When the managed method is
-available, it uses Paperclip by default. A small **Use your own Google OAuth app**
-link reveals the custom client fields; **Use Paperclip instead** returns to the
-managed method. The available authentication methods are:
+The setup flow asks for the capability first. The authentication method is:
 
-- **Connect with Paperclip** uses the Paperclip Cloud broker when that exact
-  profile is returned for this enrolled instance by the signed
-  `POST https://my.paperclip.app/v1/connector/instance-status` request. The
-  anonymous capabilities document is global discovery only and never enables
-  an internal-pilot method locally.
 - **Use your own Google OAuth app** uses customer-supplied OAuth credentials and
   the app definition's exact reviewed scopes.
 - **Use the Paperclip robot account** remains an additional Google Sheets-only
@@ -104,14 +95,11 @@ callback, refresh, and revoke, while the broker enforces current profile access.
 Switching capability or authentication methods preserves the selected credential
 owner when the new method supports that owner.
 
-## Broker profiles
+## OAuth profiles
 
-The Paperclip-managed method signs every broker request with one explicit
-profile. The broker binds that profile into sessions, one-time claims, sealed
-token envelopes, and refresh. Per-profile removal is local-only for managed
-Google grants. Google's revocation endpoint can invalidate all grants for the
-same user and managed client, so Paperclip does not call it while removing one
-Workspace profile.
+Each app card requests only the scopes of its own read or write capability profile
+(for example `gmail.read` vs `gmail.draft`). Per-profile removal revokes only that
+connection's grant locally.
 
 | App | Read profile | Write profile |
 | --- | --- | --- |
@@ -125,45 +113,13 @@ Workspace profile.
 | People | `people.read` | — |
 | Workspace Search | `workspace-search.read` | — |
 
-Every new signed request includes a profile. The Cloud broker rejects a request
-whose provider, profile, or exact scope set does not match its closed registry.
-
 ## Instance configuration
 
-All Paperclip-managed Google methods use the existing enrolled-instance keys:
-
-```dotenv
-PAPERCLIP_CLOUD_CONNECTOR_BASE_URL=https://my.paperclip.app
-PAPERCLIP_CLOUD_CONNECTOR_ENVIRONMENT=production
-PAPERCLIP_CLOUD_CONNECTOR_INSTANCE_ID=inst_example
-PAPERCLIP_CLOUD_CONNECTOR_SIGN_PRIVATE_KEY=...
-PAPERCLIP_CLOUD_CONNECTOR_SEAL_PRIVATE_KEY=...
-```
-
-No per-app client secret is stored on the Paperclip instance for the managed
-path. For customer-owned OAuth, the setup flow collects that customer's Google
-OAuth client ID and secret and stores them through the normal instance-vault
-path.
-
-Cloud-hosted stacks receive these values through the existing per-stack secret
-delivery path. A self-hosted instance creates its keys during enrollment and
-stores them with owner-only permissions in the instance's ignored secret
-directory. The setup page supplies its authenticated same-origin HTTPS address
-to enrollment, so a normal Tailscale-hosted self-hoster does not need to edit
-`config.json` or set `PAPERCLIP_PUBLIC_URL`; the enrolled origin becomes the
-durable callback binding. The former `PAPERCLIP_ID_CONNECTOR_*` values use an incompatible
-Paperclip ID protocol and are not read aliases. Enroll with Paperclip Cloud and
-reconnect legacy grants before their old access tokens expire.
-
-The gallery requests the broker capability document with a short cache. A
-Paperclip-managed method is omitted unless its exact profile is enabled at the
-broker; the independent app card and customer-owned OAuth method remain
-available. This supports profile-by-profile rollout and rollback without
-collapsing the nine cards into one app.
-
-See [Gmail connection](./GMAIL.md) for the detailed enrollment, signing,
-encryption, environment-isolation, and security review runbook inherited by all
-profiles.
+Every Google app connects only through a **customer-owned OAuth client**: the setup
+flow collects the customer's Google OAuth client ID and secret and stores them
+through the normal instance-vault path. There is no Paperclip-hosted Google client
+or broker, and no environment variable to set. See [Gmail connection](./GMAIL.md)
+for creating the Google Cloud project and OAuth client.
 
 ## Safety boundary
 

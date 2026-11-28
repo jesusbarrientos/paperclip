@@ -1358,7 +1358,6 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "PUT /api/projects/{id}/repositories",
   "DELETE /api/issues/{id}/documents/{key}",
   "GET /api/decisions",
-  "GET /api/cloud/stacks",
   "POST /api/organization",
   "GET /api/organization/import/jobs/{jobId}",
   "POST /api/board-claim/{token}/claim",
@@ -1592,7 +1591,6 @@ const CREATED_OPERATIONS = new Set([
   "POST /api/approvals/{id}/comments",
   "POST /api/assets/images",
   "POST /api/organization/logo",
-  "POST /api/onboarding-seed",
   "POST /api/cli-auth/challenges",
   "POST /api/board-api-keys",
   "POST /api/organization",
@@ -1850,16 +1848,6 @@ registry.registerPath({
         // unavailable. Present on every response shape, including redacted ones.
         commit: z.string().nullable(),
         deploymentMode: z.string().optional(),
-        cloud: z
-          .object({
-            managed: z.literal(true),
-            managedBy: z.literal("paperclip-cloud"),
-            stackSlug: z.string().nullable(),
-            stackDisplayName: z.string().optional(),
-            cloudBaseUrl: z.string().nullable(),
-          })
-          .strict()
-          .optional(),
         bootstrapStatus: z.enum(["ready", "bootstrap_pending"]).optional(),
         bootstrapInviteActive: z.boolean().optional(),
         databaseBackup: z
@@ -1940,21 +1928,6 @@ registry.registerPath({
 });
 
 // ─── Companies ───────────────────────────────────────────────────────────────
-
-registry.registerPath({
-  method: "get",
-  path: "/api/cloud/stacks",
-  tags: ["cloud"],
-  summary: "List the current Cloud tenant user's stacks",
-  responses: {
-    200: r.ok(),
-    403: r.forbidden,
-    404: r.notFound,
-    502: r.serverError,
-    503: r.serverError,
-    500: r.serverError,
-  },
-});
 
 registry.registerPath({
   method: "post",
@@ -6235,24 +6208,6 @@ registry.registerPath({
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
 });
 
-registry.registerPath({
-  method: "get",
-  path: "/api/instance/lifecycle",
-  tags: ["instance"],
-  summary:
-    "Read the Cloud-pinned primary company's lifecycle status and how many other companies are not archived; 404 when the instance is not Cloud-managed",
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/instance/lifecycle/unarchive-primary",
-  tags: ["instance"],
-  summary:
-    "Unarchive the Cloud-pinned primary company (idempotent); used by the Cloud control plane while restoring an archived stack",
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
 // ─── Board chat (Conference Room Chat, experimental) ──────────────────────────
 
 registry.registerPath({
@@ -7527,14 +7482,6 @@ registry.registerPath({
   tags: ["assets"],
   summary: "Upload organization logo",
   responses: { 200: r.ok(), 401: r.unauthorized },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/onboarding-seed",
-  tags: ["companies"],
-  summary: "Apply the onboarding seed Paperclip Cloud collected at signup",
-  responses: { 200: r.ok(), 401: r.unauthorized, 422: r.unprocessable },
 });
 
 registry.registerPath({
@@ -8991,10 +8938,8 @@ registry.registerPath({
     "uploaded as a compressed zip (`multipart/form-data` with a `package` file field plus a " +
     "JSON `meta` field, or a bare `application/zip` body with the `meta` JSON in the `meta` " +
     "query parameter); the zip is unzipped server-side into the same import bundle. " +
-    "Callers can opt into asynchronous processing: trusted Cloud tenants set the " +
-    "`x-paperclip-cloud-async-import: 1` header (browsers cannot — the Cloud harness proxy " +
-    "strips inbound `x-paperclip-cloud-*` headers), while board sessions use the proxy-safe " +
-    "`?async=1` query parameter. Either way the server responds 202 with a job id and status " +
+    "Callers can opt into asynchronous processing with the `?async=1` query parameter. " +
+    "The server then responds 202 with a job id and status " +
     "URL instead of holding the connection open for the whole import. While a board actor " +
     "already has an async job running, a resubmit returns 409 carrying the running job's id " +
     "and status URL. Jobs are held in memory and are lost on restart.",
@@ -9399,8 +9344,7 @@ registry.registerPath({
   tags: ["companies"],
   summary: "Get organization import job status",
   description:
-    "A job is readable only by the actor that created it — the board user or the trusted Cloud " +
-    "tenant identity from the async import submission. Any other caller gets the same 404 as an " +
+    "A job is readable only by the board user that created it. Any other caller gets the same 404 as an " +
     "unknown id. Jobs are held in memory: they are dropped a few minutes after finishing and do " +
     "not survive a server restart.",
   request: { params: z.object({ jobId: z.string() }) },
@@ -10717,54 +10661,34 @@ registerCurrentRoute({
 
 registerCurrentRoute({
   method: "get",
-  path: "/api/tools/oauth/cloud-connector/callback",
+  path: "/api/tools/oauth/github-app/callback",
   tags: ["tool-access"],
-  summary: "Handle a brokered Paperclip Cloud OAuth callback",
+  summary: "Handle the instance GitHub App OAuth callback",
 });
 
 registerCurrentRoute({
   method: "get",
-  path: "/api/tools/oauth/paperclip-id/callback",
+  path: "/api/tools/github-app",
   tags: ["tool-access"],
-  summary: "Handle a legacy brokered Paperclip ID OAuth callback",
-});
-
-registerCurrentRoute({
-  method: "get",
-  path: "/api/tools/oauth/cloud-connector/enrollment",
-  tags: ["tool-access"],
-  summary: "Get Paperclip Cloud connector enrollment status",
+  summary: "Get the instance GitHub App registration status",
 });
 
 registerCurrentRoute({
   method: "post",
-  path: "/api/tools/oauth/cloud-connector/enrollment",
+  path: "/api/tools/github-app/registration",
   tags: ["tool-access"],
-  summary: "Start Paperclip Cloud connector enrollment",
+  summary: "Prepare the instance GitHub App manifest registration",
   body: z
-    .object({ label: z.string().optional() })
+    .object({ name: z.string().min(1).max(34), organization: z.string().optional() })
     .strict(),
   responses: {
     201: r.ok(),
     400: r.badRequest,
     401: r.unauthorized,
     403: r.forbidden,
+    409: r.conflict,
     422: r.unprocessable,
   },
-});
-
-registerCurrentRoute({
-  method: "get",
-  path: "/api/tools/oauth/cloud-connector/enrollment-callback",
-  tags: ["tool-access"],
-  summary: "Complete Paperclip Cloud connector enrollment",
-  query: z
-    .object({
-      enrollment_id: z.string().min(1),
-      approval_code: z.string().min(1),
-      state: z.string().min(1),
-    })
-    .strict(),
 });
 
 registerCurrentRoute({

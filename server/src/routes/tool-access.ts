@@ -10,11 +10,7 @@ import { and, eq, or } from "drizzle-orm";
 import {
   APP_STORE_DEFINITIONS,
   isMemoryConnectorId,
-  GITHUB_CONNECTOR_PROFILES,
-  GOOGLE_WORKSPACE_CONNECTOR_PROFILES,
   isAgentStatusAssignableToWork,
-  isGitHubConnectorProfileId,
-  isGoogleWorkspaceConnectorProfileId,
   TOOL_ACTION_REQUEST_STATUSES,
   type DeploymentExposure,
   type DeploymentMode,
@@ -65,20 +61,11 @@ import { ToolGatewayHttpError, type ToolGatewayService } from "../services/tool-
 import { RailwayError } from "../services/railway.js";
 import type { VercelConnectClient } from "../services/vercel-connect.js";
 import {
-  appWithPaperclipCloudConnectorAvailability,
-  isPaperclipCloudConnectorStrategy,
-  invalidatePaperclipCloudConnectorCapabilities,
-  type PaperclipCloudConnector,
-  paperclipCloudConnectorCapabilitiesFromEnv,
-} from "../services/paperclip-cloud-connector.js";
-import { runtimeCanonicalOrigin } from "../services/cloud-runtime-identity.js";
+  INSTANCE_GITHUB_APP_OAUTH_CALLBACK_PATH,
+  instanceGitHubAppService,
+  type InstanceGitHubAppService,
+} from "../services/instance-github-app.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
-import {
-  completePaperclipCloudConnectorEnrollment,
-  loadPaperclipCloudConnectorIdentity,
-  startPaperclipCloudConnectorEnrollment,
-} from "../services/paperclip-cloud-connector-enrollment.js";
-import { reconcilePaperclipCloudConnectorEnrollmentStatus } from "../services/paperclip-cloud-connector-status.js";
 import {
   OAUTH_CLIENT_ID_METADATA_DOCUMENT_PATH,
   oauthClientIdMetadataDocument,
@@ -219,43 +206,6 @@ export function oauthCallbackInterstitialHtml(continuePath: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${attribute}"><title>Finishing connection</title></head><body><p>Finishing your connection…</p></body></html>`;
 }
 
-function normalizeCloudConnectorEnrollmentReturnTo(returnTo?: string | null): string | null {
-  if (!returnTo || returnTo.length > 2_048) return null;
-  try {
-    const parsed = new URL(returnTo, "http://paperclip.local");
-    if (
-      parsed.origin !== "http://paperclip.local"
-      || parsed.pathname !== "/apps/connect"
-      || parsed.username
-      || parsed.password
-    ) return null;
-    return `${parsed.pathname}${parsed.search}`;
-  } catch {
-    return null;
-  }
-}
-
-export function cloudConnectorEnrollmentOutcomeHtml(issuePrefix: string, returnTo: string, issueId?: string): string {
-  const fallbackPath = issueId
-    ? `/${encodeURIComponent(issuePrefix)}/issues/${encodeURIComponent(issueId)}`
-    : cloudConnectorEnrollmentReturnPath(issuePrefix, returnTo);
-  const fallback = JSON.stringify(fallbackPath).replaceAll("<", "\\u003c");
-  // This document is served only after server-verified enrollment. The parent
-  // independently re-reads enrollment status; browser messages grant no access.
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Paperclip connected</title></head><body><p>Paperclip is connected. Return to your task to finish connecting the app.</p><script>if(window.opener&&window.opener!==window){window.close();}else{const link=document.createElement("a");link.href=${fallback};link.textContent=${JSON.stringify(issueId ? "Return to task" : "Continue setup")};document.body.append(link);}</script></body></html>`;
-}
-
-export function cloudConnectorEnrollmentReturnPath(issuePrefix: string, returnTo?: string | null): string {
-  const companyRoot = `/${encodeURIComponent(issuePrefix)}`;
-  const normalizedReturnTo = normalizeCloudConnectorEnrollmentReturnTo(returnTo);
-  if (normalizedReturnTo) {
-    const parsed = new URL(normalizedReturnTo, "http://paperclip.local");
-    parsed.searchParams.set("cloud_connector", "enrolled");
-    return `${companyRoot}${parsed.pathname}${parsed.search}`;
-  }
-  return `${companyRoot}/apps/connections?cloud_connector=enrolled`;
-}
-
 export function toolAccessRoutes(
   db: Db,
   options: {
@@ -268,12 +218,15 @@ export function toolAccessRoutes(
     remoteHttpEndpointLookup?: NonNullable<Parameters<typeof toolAccessService>[1]>["remoteHttpEndpointLookup"];
     remoteHttpRequest?: NonNullable<Parameters<typeof toolAccessService>[1]>["remoteHttpRequest"];
     vercelConnectClient?: VercelConnectClient | null;
-    paperclipCloudConnector?: PaperclipCloudConnector | null;
+    instanceGitHubApp?: InstanceGitHubAppService;
     connectionIntentHeartbeat?: Pick<Heartbeat, "wakeup">;
   } = {},
 ) {
   const router = Router();
   const svc = toolAccessService(db, options);
+  const instanceApp = options.instanceGitHubApp ?? instanceGitHubAppService(db, {
+    publicOrigin: () => configuredPublicBaseUrl(),
+  });
   const policySvc = toolAccessPolicyService(db);
   const connectionIntents = connectionIntentService(db);
 
@@ -332,8 +285,6 @@ export function toolAccessRoutes(
   }
 
   function configuredPublicBaseUrl() {
-    const runtimeOrigin = runtimeCanonicalOrigin();
-    if (runtimeOrigin) return runtimeOrigin;
     const raw = (
       process.env.PAPERCLIP_AUTH_PUBLIC_BASE_URL?.trim()
       || process.env.BETTER_AUTH_URL?.trim()
@@ -409,38 +360,9 @@ export function toolAccessRoutes(
     return null;
   }
 
-  function enrolledConnectorBaseUrl(req: Request) {
-    // Browser-initiated mutations must prove their own same-origin HTTPS
-    // request. The durable binding is only a callback/metadata fallback for
-    // provider GETs, which do not carry the initiating browser's Origin.
-    if (req.method !== "GET" && req.method !== "HEAD") return null;
-    const identity = loadPaperclipCloudConnectorIdentity();
-    if (identity?.status !== "active") return null;
-    const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
-    const requestHost = (forwardedHost || req.header("host")?.trim())?.toLowerCase();
-    if (!requestHost) return null;
-    for (const origin of identity.origins) {
-      try {
-        const parsed = new URL(origin);
-        if (
-          parsed.protocol === "https:"
-          && !parsed.username
-          && !parsed.password
-          && parsed.host.toLowerCase() === requestHost
-        ) {
-          return parsed.origin;
-        }
-      } catch {
-        // Ignore malformed legacy identity origins.
-      }
-    }
-    return null;
-  }
-
   function oauthRedirectUri(req: Request) {
     const baseUrl = configuredPublicBaseUrl()
       ?? trustedBrowserBaseUrl(req)
-      ?? enrolledConnectorBaseUrl(req)
       ?? requestLoopbackBaseUrl(req);
     if (!baseUrl) {
       throw unprocessable(
@@ -474,10 +396,6 @@ export function toolAccessRoutes(
     if (!company) throw new Error("OAuth callback connection belongs to a missing company");
     return `/apps/${connectionId}/permissions`;
   }
-
-function connectorEnrollmentPrincipal(req: Request): string {
-  return req.actor.userId ? `user:${req.actor.userId}` : `source:${req.actor.source ?? "board"}`;
-}
 
 /**
    * A failed first authorization is still an incomplete setup, not an app
@@ -795,7 +713,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
       returnTo: req.body.returnTo,
       redirectUri: oauthRedirectUri(req),
     });
-    res.json({ url: result.authorizationUrl, ...(result.handoff ? { handoff: result.handoff } : {}) });
+    res.json({ url: result.authorizationUrl });
   });
 
   router.post("/agents/me/connections/:connectionId/token", validate(connectionTokenRequestSchema), async (req, res) => {
@@ -828,11 +746,6 @@ function connectorEnrollmentPrincipal(req: Request): string {
   router.get("/tools/gallery", async (req, res) => {
     assertBoard(req);
     assertOrgAccess(req);
-    const advertisedProfiles = options.paperclipCloudConnector === undefined
-      ? await paperclipCloudConnectorCapabilitiesFromEnv()
-      : options.paperclipCloudConnector
-        ? await options.paperclipCloudConnector.getCapabilities()
-        : [];
     const vercelConnect = vercelConnectIntegrationStatus();
     const { enableMemoryConnectors } = await instanceSettingsService(db).getExperimental();
     res.json({
@@ -850,9 +763,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
             : "Vercel Connect setup is disabled on this Paperclip instance.",
         },
       },
-      apps: [...APP_STORE_DEFINITIONS.filter((app) => (enableMemoryConnectors || !isMemoryConnectorId(app.slug))).map((app) =>
-        appWithPaperclipCloudConnectorAvailability(app, advertisedProfiles)
-      ), ...await aiConnectionRouterService(db).catalog()],
+      apps: [...APP_STORE_DEFINITIONS.filter((app) => (enableMemoryConnectors || !isMemoryConnectorId(app.slug))), ...await aiConnectionRouterService(db).catalog()],
     });
   });
 
@@ -927,7 +838,6 @@ function connectorEnrollmentPrincipal(req: Request): string {
             ...(req.body.interactionId ? { interactionId: req.body.interactionId } : {}),
           });
           result.auth.startUrl = start.authorizationUrl;
-          result.auth.handoff = start.handoff;
           result.auth.issuer = start.issuer ?? result.auth.issuer ?? null;
           result.auth.resource = start.resource ?? result.auth.resource ?? null;
           result.auth.registrationSource = start.registrationSource ?? null;
@@ -982,7 +892,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
         scopes: req.body.scopes,
         returnTo: req.body.returnTo,
       });
-      res.json({ url: result.authorizationUrl, ...(result.handoff ? { handoff: result.handoff } : {}) });
+      res.json({ url: result.authorizationUrl });
     },
   );
 
@@ -1014,98 +924,34 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(result);
   });
 
-  router.get("/tools/oauth/cloud-connector/enrollment", async (req, res) => {
+  router.get("/tools/github-app", async (req, res) => {
     assertBoard(req);
-    res.json(await reconcilePaperclipCloudConnectorEnrollmentStatus());
+    assertOrgAccess(req);
+    res.json(await instanceApp.status());
   });
 
-  router.post("/tools/oauth/cloud-connector/enrollment", async (req, res) => {
+  router.post("/tools/github-app/registration", async (req, res) => {
     assertInstanceAdmin(req);
     assertOrgAccess(req);
-    const origin = new URL(oauthRedirectUri(req)).origin;
-    const returnTo = normalizeCloudConnectorEnrollmentReturnTo(
-      typeof req.body?.returnTo === "string" ? req.body.returnTo : undefined,
-    ) ?? undefined;
-    let status;
-    try {
-      status = await startPaperclipCloudConnectorEnrollment({
-        origin,
-        initiatedBy: connectorEnrollmentPrincipal(req),
-        label: typeof req.body?.label === "string" ? req.body.label : undefined,
-        returnTo,
-      });
-    } catch {
-      throw unprocessable("Paperclip Cloud enrollment could not be started", {
-        code: "paperclip_cloud_connector_enrollment_failed",
-      });
-    }
-    await logActivity(db, {
-      actorType: "user",
-      actorId: req.actor.userId ?? "board",
-      action: "paperclip_cloud_connector.enrollment_started",
-      entityType: "connector_instance",
-      entityId: status.instanceId ?? "pending",
-      details: { environment: status.environment, status: status.status },
-    });
-    res.status(201).json(status);
+    const name = typeof req.body?.name === "string" ? req.body.name : "";
+    const organization = typeof req.body?.organization === "string" ? req.body.organization : null;
+    if (!req.actor.userId) throw forbidden("A signed-in instance admin is required");
+    res.set("Cache-Control", "no-store");
+    res.status(201).json(await instanceApp.startRegistration({
+      userId: req.actor.userId,
+      name,
+      organization,
+    }));
   });
 
-  router.get("/tools/oauth/cloud-connector/enrollment-callback", async (req, res) => {
-    assertInstanceAdmin(req);
-    const enrollmentId = typeof req.query.enrollment_id === "string" ? req.query.enrollment_id : "";
-    const approvalCode = typeof req.query.approval_code === "string" ? req.query.approval_code : "";
-    const state = typeof req.query.state === "string" ? req.query.state : "";
-    if (!enrollmentId || !approvalCode || !state) throw badRequest("Invalid Paperclip Cloud enrollment callback");
-    const pending = loadPaperclipCloudConnectorIdentity()?.pending;
-    if (!pending || !hasOrgAccess(req)) {
-      throw notFound("Paperclip Cloud enrollment not found");
-    }
-    if (pending?.initiatedBy && pending.initiatedBy !== connectorEnrollmentPrincipal(req)) {
-      throw notFound("Paperclip Cloud enrollment not found");
-    }
-    const [company] = await db
-      .select({ id: organizations.id, issuePrefix: organizations.issuePrefix })
-      .from(organizations)
-      .limit(1);
-    if (!company) throw notFound("Paperclip Cloud enrollment not found");
-    let status;
-    try {
-      status = await completePaperclipCloudConnectorEnrollment({ enrollmentId, approvalCode, state });
-      invalidatePaperclipCloudConnectorCapabilities();
-    } catch {
-      throw badRequest("Invalid or expired Paperclip Cloud enrollment callback");
-    }
-    await logActivity(db, {
-      actorType: "user",
-      actorId: req.actor.userId ?? "board",
-      action: "paperclip_cloud_connector.enrollment_completed",
-      entityType: "connector_instance",
-      entityId: status.instanceId ?? enrollmentId,
-      details: { environment: status.environment, status: status.status },
-    });
-    const returnTo = normalizeCloudConnectorEnrollmentReturnTo(pending?.returnTo);
-    if (returnTo && new URL(returnTo, "http://paperclip.local").searchParams.get("enrollment_host") === "dialog") {
-      res.set("Cache-Control", "no-store");
-      const intent = new URL(returnTo, "http://paperclip.local").searchParams.get("intent");
-      const parsedIntent = startToolOAuthSchema.safeParse({ interactionId: intent });
-      const interactionId = parsedIntent.success ? parsedIntent.data.interactionId : undefined;
-      const [interaction] = interactionId ? await db.select({ issueId: issueThreadInteractions.issueId })
-        .from(issueThreadInteractions)
-        .where(and(
-          eq(issueThreadInteractions.id, interactionId),
-          eq(issueThreadInteractions.addresseeUserId, req.actor.userId ?? ""),
-          eq(issueThreadInteractions.kind, "connection_intent"),
-        )).limit(1) : [];
-      res.type("html").send(cloudConnectorEnrollmentOutcomeHtml(company.issuePrefix, returnTo, interaction?.issueId));
-      return;
-    }
-    res.redirect(303, cloudConnectorEnrollmentReturnPath(company.issuePrefix, returnTo));
-  });
+  function instanceGitHubAppCallbackUri(req: Request) {
+    return new URL(INSTANCE_GITHUB_APP_OAUTH_CALLBACK_PATH, new URL(oauthRedirectUri(req)).origin).toString();
+  }
 
-  const handlePaperclipCloudConnectorCallback = async (req: Request, res: Response) => {
+  const handleInstanceGitHubAppCallback = async (req: Request, res: Response) => {
     assertBoard(req);
     const state = typeof req.query.state === "string" ? req.query.state : "";
-    const claimId = typeof req.query.claim_id === "string" ? req.query.claim_id : null;
+    const code = typeof req.query.code === "string" ? req.query.code : null;
     const error = typeof req.query.error === "string" ? req.query.error : null;
     const pendingState = state ? await svc.peekOAuthState(state) : null;
     if (!pendingState || !hasOrgAccess(req)) {
@@ -1120,29 +966,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
     }
     const acceptsHtml = req.get("accept")?.includes("text/html") === true;
     try {
-      const result = await svc.completePaperclipCloudConnectorCallback({
+      const result = await svc.completeInstanceGitHubAppCallback({
         state,
-        claimId,
+        code,
+        redirectUri: instanceGitHubAppCallbackUri(req),
         error,
         actor: getActorInfo(req),
       });
-      const pendingConfig = pendingConnection.config ?? {};
-      const oauthConfig = pendingConfig.oauth && typeof pendingConfig.oauth === "object"
-        ? pendingConfig.oauth as Record<string, unknown>
-        : null;
-      const connectorProfileValue = typeof oauthConfig?.connectorProfile === "string"
-        ? oauthConfig.connectorProfile
-        : null;
-      const connectorProfile = connectorProfileValue && (
-        isGoogleWorkspaceConnectorProfileId(connectorProfileValue) || isGitHubConnectorProfileId(connectorProfileValue)
-      )
-        ? connectorProfileValue
-        : null;
-      const connectorDefinition = connectorProfile
-        ? isGitHubConnectorProfileId(connectorProfile)
-          ? GITHUB_CONNECTOR_PROFILES[connectorProfile]
-          : GOOGLE_WORKSPACE_CONNECTOR_PROFILES[connectorProfile]
-        : null;
       await logActivity(db, {
         actorType: "user",
         actorId: req.actor.userId ?? "board",
@@ -1152,8 +982,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
         details: {
           applicationId: result.application.id,
           catalogEntryCount: result.catalog.length,
-          provider: connectorDefinition?.appSlug ?? "managed",
-          ...(connectorDefinition ? { profile: connectorProfile } : {}),
+          provider: "github",
         },
       });
       if (acceptsHtml && pendingConnectionIntent && pendingState.interactionId && req.actor.userId) {
@@ -1213,8 +1042,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
       ));
     }
   };
-  router.get("/tools/oauth/cloud-connector/callback", handlePaperclipCloudConnectorCallback);
-  router.get("/tools/oauth/paperclip-id/callback", handlePaperclipCloudConnectorCallback);
+  router.get("/tools/oauth/github-app/callback", handleInstanceGitHubAppCallback);
 
   router.get("/tools/vercel-connect/callback", async (req, res) => {
     assertBoard(req);

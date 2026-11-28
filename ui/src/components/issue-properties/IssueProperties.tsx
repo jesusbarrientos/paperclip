@@ -248,13 +248,6 @@ export function IssueProperties({
     queryKey: queryKeys.instance.experimentalSettings,
     queryFn: () => instanceSettingsApi.getExperimental(),
   });
-  // Managed-sandbox-only policy: the workspace folder is a host filesystem
-  // path, so the Folder row disappears. The Branch row above it stays. The gate
-  // fails closed whenever the policy is unknown — in flight and also on a failed
-  // read — because an unresolved policy reads as "not managed" and would show
-  // the folder the policy exists to hide.
-  const hideHostPaths =
-    experimentalSettings === undefined || experimentalSettings.enableManagedSandboxOnly === true;
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
   // Classic Task Interface: gate the Properties | Plans | Artifacts tab shell.
   // Flag ON renders the legacy stacked sections verbatim (no Tabs wrapper);
@@ -2850,7 +2843,7 @@ export function IssueProperties({
               />
             </PropertyRow>
           )}
-          {issue.currentExecutionWorkspace?.cwd && !hideHostPaths && (
+          {issue.currentExecutionWorkspace?.cwd && (
             <PropertyRow label="Folder">
               <TruncatedCopyable
                 value={issue.currentExecutionWorkspace.cwd}

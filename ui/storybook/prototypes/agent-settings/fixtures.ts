@@ -278,12 +278,11 @@ export function createSettingsFixtures(
         if (url.pathname === "/api/instance/settings/experimental")
           return json({
             enableIsolatedWorkspaces: true,
-            enableManagedSandboxOnly: false,
             enableEnvironments: true,
             enableNativeRunner: true,
           });
         if (url.pathname === "/api/instance/settings/general")
-          return json({ executionMode: "any" });
+          return json({});
         if (url.pathname === `/api/environments`)
           return json(storybookEnvironments());
         if (url.pathname === `/api/agents`)

@@ -213,7 +213,7 @@ export function BootstrapSetupUxLab() {
           <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">UX Lab</p>
           <h1 className="mt-1 text-2xl font-semibold">Bootstrap-pending setup states</h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-            Fixtures for the bootstrap-pending screen in <span className="font-mono">CloudAccessGate</span>. Used
+            Fixtures for the bootstrap-pending screen in <span className="font-mono">AccessGate</span>. Used
             as the UX spec for{" "}
             <a className="underline underline-offset-2" href="/PAP/issues/PAP-10113">
               PAP-10113

@@ -3,7 +3,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { CONNECTABLE_APP_DEFINITIONS, GOOGLE_WORKSPACE_CONNECTOR_PROFILES, getAppStoreDefinition } from "@paperclipai/shared";
+import { CONNECTABLE_APP_DEFINITIONS, getAppStoreDefinition } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import { aiConnectionsApi } from "@/api/ai-connections";
@@ -30,8 +30,8 @@ const connectAppMock = vi.hoisted(() => vi.fn());
 const startOAuthMock = vi.hoisted(() => vi.fn());
 const finishAppMock = vi.hoisted(() => vi.fn());
 const putConnectionInstallsMock = vi.hoisted(() => vi.fn());
-const getCloudConnectorEnrollmentMock = vi.hoisted(() => vi.fn());
-const startCloudConnectorEnrollmentMock = vi.hoisted(() => vi.fn());
+const getGitHubAppMock = vi.hoisted(() => vi.fn());
+const startGitHubAppRegistrationMock = vi.hoisted(() => vi.fn());
 const listAgentsMock = vi.hoisted(() => vi.fn());
 const mockNavigate = vi.hoisted(() => vi.fn());
 const openAggregatorTaskMock = vi.hoisted(() => vi.fn());
@@ -47,22 +47,13 @@ const mockCompany = vi.hoisted(() => ({
 
 const ZAPIER = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "zapier")!;
 const GITHUB = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "github")!;
-const GITHUB_MANAGED = {
-  ...GITHUB,
-  ownershipAvailability: {
-    ...GITHUB.ownershipAvailability,
-    platform_shared: true,
-  },
-};
+const GITHUB_MANAGED = GITHUB;
 const NOTION = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "notion")!;
 const ASANA = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "asana")!;
-const ASANA_MANAGED = {
-  ...ASANA,
-  ownershipAvailability: { ...ASANA.ownershipAvailability, platform_shared: true },
-};
 const BOX = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "box")!;
 const POSTHOG = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "posthog")!;
 const NEON = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "neon")!;
+const SIMILARWEB = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "similarweb")!;
 const POSTMAN = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "postman")!;
 const SHOPIFY = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "shopify")!;
 const GOOGLE_SHEETS = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "google-sheets")!;
@@ -85,9 +76,8 @@ vi.mock("@/api/tools", () => ({
       finishAppMock(connectionId, input),
     putConnectionInstalls: (connectionId: string, installs: unknown) =>
       putConnectionInstallsMock(connectionId, installs),
-    getCloudConnectorEnrollment: () => getCloudConnectorEnrollmentMock(),
-    startCloudConnectorEnrollment: (label?: string, returnTo?: string) =>
-      startCloudConnectorEnrollmentMock(label, returnTo),
+    getGitHubApp: () => getGitHubAppMock(),
+    startGitHubAppRegistration: (input: unknown) => startGitHubAppRegistrationMock(input),
   },
 }));
 
@@ -299,7 +289,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     listGalleryMock.mockResolvedValue({
       apps: [
         ZAPIER,
-        GITHUB,
+        SIMILARWEB,
       ],
       capabilities: {
         canCreateOrganizationGrant: true,
@@ -319,22 +309,15 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     });
     finishAppMock.mockResolvedValue({});
     putConnectionInstallsMock.mockResolvedValue({ connectionId: "conn-1", installs: [] });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({
+    getGitHubAppMock.mockResolvedValue({
       configured: true,
-      status: "active",
-      brokerBaseUrl: "https://my-staging.paperclip.app",
-      instanceId: "inst-test",
-      environment: "staging",
-      origins: ["https://paperclip.example.test"],
-    });
-    startCloudConnectorEnrollmentMock.mockResolvedValue({
-      configured: false,
-      status: "pending",
-      brokerBaseUrl: "https://my-staging.paperclip.app",
-      instanceId: "inst-test",
-      environment: "staging",
-      origins: [],
-      verificationUrl: "https://my-staging.paperclip.app/connections/enroll?id=enroll-test",
+      appSlug: "paperclip-test",
+      appUrl: "https://github.com/apps/paperclip-test",
+      installationUrl: "https://github.com/apps/paperclip-test/installations/new",
+      ownerLogin: "paperclip",
+      registeredAt: "2026-01-01T00:00:00.000Z",
+      publicOrigin: "https://paperclip.example.test",
+      registrationBlockedReason: null,
     });
     connectAppMock.mockResolvedValue({
       connectionId: "conn-1",
@@ -887,6 +870,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
   });
 
   it("matches GitHub tool URLs independently of gallery search while chat connectors are hidden", async () => {
+    listGalleryMock.mockResolvedValue({ apps: [ZAPIER, GITHUB] });
     await render();
     await act(async () => setInputValue(container.querySelector<HTMLInputElement>('input[placeholder="Search apps…"]')!, "no matching cards"));
     await act(async () => setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="MCP server URL"]')!, "https://github.com/example/repository"));
@@ -895,9 +879,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(buttonByText("Use GitHub")).toBeTruthy();
     await act(async () => buttonByText("Use GitHub")!.click());
     await flushReact();
-    await openAccessAdvanced();
-    expect(container.textContent).toContain("Connect GitHub as");
-    expect(container.textContent).toContain("My GitHub account");
+    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?source=github");
     expect(container.textContent).not.toContain("Chat with an agent");
   });
 
@@ -1012,7 +994,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
   });
 
   it("defaults to every agent and states an empty explicit selection", async () => {
-    mockParams.appKey = "github";
+    mockParams.appKey = "similarweb";
     await render();
     await openAccessAdvanced();
 
@@ -1022,7 +1004,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
 
     await act(async () => {
       Array.from(document.body.querySelectorAll('[role="radio"]'))
-        .find((r) => r.textContent?.includes("Only agents I choose"))
+        .find((r) => r.textContent?.includes("Just agents I pick"))
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
@@ -1031,13 +1013,13 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
   });
 
   it("reflects a changed access selection in the stated default", async () => {
-    mockParams.appKey = "github";
+    mockParams.appKey = "similarweb";
     await render();
     await openAccessAdvanced();
 
     await act(async () => {
       Array.from(document.body.querySelectorAll('[role="radio"]'))
-        .find((r) => r.textContent?.includes("Only agents I choose"))
+        .find((r) => r.textContent?.includes("Just agents I pick"))
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
@@ -1047,7 +1029,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(container.textContent).toContain("no agents selected yet");
 
     const radios = Array.from(document.body.querySelectorAll('[role="radio"]'));
-    expect(radios.find((r) => r.textContent?.includes("Only agents I choose"))
+    expect(radios.find((r) => r.textContent?.includes("Just agents I pick"))
       ?.getAttribute("aria-checked")).toBe("true");
   });
 
@@ -1165,26 +1147,6 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(gmail?.textContent).not.toContain("Coming soon");
   });
 
-  it("defaults Asana to managed sign-in and allows a custom app before enrollment", async () => {
-    mockSearch.value = "source=asana";
-    listGalleryMock.mockResolvedValue({ apps: [{ ...ASANA, methods: ASANA.methods.filter((method) => !method.oauthStrategy), ownershipAvailability: {
-      ...ASANA.ownershipAvailability, platform_shared: false,
-    } }] });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({ configured: false, status: "not_configured", origins: [] });
-    await render();
-    await passAccessStep();
-    expect(container.textContent).toContain("Connect with Paperclip");
-    await act(async () => { buttonByText("Use your own Asana OAuth app")!.click(); });
-    await flushReact();
-    expect(container.textContent).toContain("Your OAuth app");
-    expect(container.textContent).toContain("API apps do not work with Asana MCP");
-    expect(container.textContent).not.toContain("You must connect this instance");
-    await act(async () => { setInputValue(container.querySelector<HTMLInputElement>("#curated-oauth-client-id")!, "asana-client"); });
-    await flushReact();
-    expect(buttonByText("Continue to sign in")?.disabled).toBe(true);
-    expect(startCloudConnectorEnrollmentMock).not.toHaveBeenCalled();
-  });
-
   it.each([true, false])("requires the acting user's saved Asana client secret for reuse (%s)", async (hasSavedOAuthClientSecret) => {
     mockSearch.value = "source=asana&resume=conn-asana";
     listGalleryMock.mockResolvedValue({ apps: [ASANA] });
@@ -1243,65 +1205,6 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
         clientId: "box-client-id",
         clientSecret: "box-client-secret",
       },
-    }));
-  });
-
-  it("connects Asana through the shared app without client credentials", async () => {
-    listGalleryMock.mockResolvedValue({ apps: [ASANA_MANAGED] });
-    mockParams.appKey = "asana";
-    await render();
-    await flushReact();
-
-    expect(container.textContent).not.toContain("needs its own OAuth app");
-    expect(container.querySelector("#curated-oauth-client-id")).toBeNull();
-    const primary = buttonByText("Continue to sign in");
-    expect(primary).toBeTruthy();
-    expect(primary?.disabled).toBe(false);
-    await act(async () => { primary!.click(); });
-    await flushReact();
-    expect(connectAppMock).toHaveBeenCalledWith(expect.objectContaining({
-      galleryKey: "asana", connectionMethodKey: "managed", grantKind: "user",
-    }));
-  });
-
-  it("allows a custom Asana app from the shared sign-in setup", async () => {
-    listGalleryMock.mockResolvedValue({ apps: [ASANA_MANAGED] });
-    mockParams.appKey = "asana";
-    connectAppMock.mockResolvedValueOnce({
-      connectionId: "conn-asana",
-      application: { id: "app-asana", name: "Asana" },
-      connection: { id: "conn-asana" },
-      actions: { readOnly: [], canMakeChanges: [] },
-      catalog: [],
-      suggestedDefaults: {},
-      auth: { kind: "oauth", startUrl: "https://app.asana.com/-/oauth_authorize?state=opaque" },
-    });
-    await render();
-    await flushReact();
-    expect(container.querySelector("#curated-oauth-client-id")).toBeNull();
-
-    await openAccessAdvanced();
-    await flushReact();
-    const customApp = buttonByText("Use your own Asana OAuth app");
-    expect(customApp).toBeTruthy();
-    await act(async () => { customApp!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-    await flushReact();
-
-    const clientId = container.querySelector<HTMLInputElement>("#curated-oauth-client-id");
-    const clientSecret = container.querySelector<HTMLInputElement>("#curated-oauth-client-secret");
-    expect(clientId).toBeTruthy();
-    expect(clientSecret).toBeTruthy();
-    await act(async () => {
-      setInputValue(clientId!, "asana-own-client");
-      setInputValue(clientSecret!, "asana-own-secret");
-    });
-    await flushReact();
-    await act(async () => { buttonByText("Continue to sign in")!.click(); });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenLastCalledWith(expect.objectContaining({
-      galleryKey: "asana", connectionMethodKey: "mcp-own-oauth",
-      oauthClient: { clientId: "asana-own-client", clientSecret: "asana-own-secret" },
     }));
   });
 
@@ -1396,166 +1299,6 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(mockNavigate).not.toHaveBeenCalledWith("/apps/connect", { replace: true });
   });
 
-  it("prompts for one-time Cloud registration inside Gmail when managed methods are not yet advertised", async () => {
-    mockParams.appKey = "gmail";
-    listGalleryMock.mockResolvedValue({
-      apps: [{
-        ...GMAIL,
-        methods: GMAIL.methods.filter((method) => !method.oauthStrategy),
-        ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-      }],
-    });
-    getCloudConnectorEnrollmentMock.mockResolvedValueOnce({
-      configured: false,
-      status: "not_configured",
-      brokerBaseUrl: "https://my-staging.paperclip.app",
-      instanceId: null,
-      environment: "staging",
-      origins: [],
-    });
-
-    await render();
-    await passAccessStep();
-
-    expect(container.textContent).toContain("Connect with Paperclip");
-    expect(container.textContent).toContain(
-      "You must connect this instance to Paperclip to connect to Gmail (you only need to do this once).",
-    );
-    expect(buttonByText("Connect with Paperclip")?.closest(".rounded-xl")?.classList.contains("border-border")).toBe(true);
-    expect(container.textContent).not.toContain("Required once for managed Google sign-in.");
-    expect(container.textContent).not.toContain("needs its own OAuth app");
-
-    await act(async () => {
-      buttonByText("Connect with Paperclip")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(startCloudConnectorEnrollmentMock).toHaveBeenCalledWith(
-      "Paperclip",
-      "/apps/connect?source=gmail&stage=setup",
-    );
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://my-staging.paperclip.app/connections/enroll?id=enroll-test",
-    );
-  });
-
-  it.each([false, true])("retains task access and interaction through enrollment (popup blocked: %s)", async (popupBlocked) => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const popup = { closed: false, location: { assign: vi.fn() }, focus: vi.fn(), close: vi.fn() };
-    const open = vi.spyOn(window, "open").mockReturnValue(popupBlocked ? null : popup as unknown as Window);
-    listGalleryMock.mockResolvedValue({ apps: [{
-      ...GMAIL, methods: GMAIL.methods.filter((method) => !method.oauthStrategy),
-      ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-    }] });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({ status: "not_configured" });
-    await render(client, false, <ConnectionSetupFlow host="dialog" serviceSlug="gmail" interactionId="intent-1" requestedAgentId="agent-1" />);
-    await passAccessStep();
-    await act(async () => buttonByText("Connect with Paperclip")?.click());
-    await flushReact();
-    expect(open).toHaveBeenCalled();
-    if (popupBlocked) {
-      expect(popup.location.assign).not.toHaveBeenCalled();
-    } else {
-      expect(popup.location.assign).toHaveBeenCalledWith("https://my-staging.paperclip.app/connections/enroll?id=enroll-test");
-    }
-    const fallback = container.querySelector<HTMLAnchorElement>('a[target="_blank"]');
-    expect(fallback?.textContent).toBe("Open authorization in a new tab");
-    expect(fallback?.href).toBe("https://my-staging.paperclip.app/connections/enroll?id=enroll-test");
-    expect(navigateTopLevelMock).not.toHaveBeenCalled();
-    expect(startCloudConnectorEnrollmentMock).toHaveBeenCalledWith("Paperclip", "/apps/connect?source=gmail&stage=setup&intent=intent-1&enrollment_host=dialog");
-    listGalleryMock.mockResolvedValue({ apps: [{ ...GMAIL, ownershipAvailability: { ...GMAIL.ownershipAvailability, platform_shared: true } }] });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({ status: "active" });
-    await act(async () => { await client.invalidateQueries({ queryKey: ["cloud-connector", "enrollment"] }); });
-    await flushReact();
-    await flushReact();
-    if (!popupBlocked) expect(popup.close).toHaveBeenCalled();
-    await openAccessAdvanced();
-    expect(container.textContent).toContain("What should Paperclip be able to do?");
-    connectAppMock.mockResolvedValue({ connectionId: "gmail-1", connection: { id: "gmail-1", credentialPolicy: "per_user" }, auth: { kind: "oauth", startUrl: "https://example.test/unbound" } });
-    await act(async () => buttonByText("Continue to sign in")?.click());
-    await flushReact();
-    expect(connectAppMock).toHaveBeenCalledWith(expect.objectContaining({ grantKind: "user" }));
-    expect(startOAuthMock).toHaveBeenCalledWith("gmail-1", { asCurrentUser: true, interactionId: "intent-1" });
-    expect(putConnectionInstallsMock).not.toHaveBeenCalled();
-    open.mockRestore();
-  });
-
-  it.each(["request", "missing-url", "invalid-url"])("closes the reserved enrollment popup after %s failure", async (failure) => {
-    const popup = { closed: false, location: { assign: vi.fn() }, focus: vi.fn(), close: vi.fn() };
-    vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
-    listGalleryMock.mockResolvedValue({ apps: [{
-      ...GMAIL, methods: GMAIL.methods.filter((method) => !method.oauthStrategy),
-      ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-    }] });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({ status: "not_configured" });
-    if (failure === "request") {
-      startCloudConnectorEnrollmentMock.mockRejectedValue(new Error("Enrollment unavailable"));
-    } else {
-      startCloudConnectorEnrollmentMock.mockResolvedValue({
-        status: "pending",
-        verificationUrl: failure === "missing-url" ? undefined : "javascript:alert(1)",
-      });
-    }
-    await render(undefined, false, <ConnectionSetupFlow host="dialog" serviceSlug="gmail" interactionId="intent-1" requestedAgentId="agent-1" />);
-    await passAccessStep();
-    await act(async () => buttonByText("Connect with Paperclip")?.click());
-    await flushReact();
-    expect(popup.close).toHaveBeenCalledOnce();
-    expect(popup.location.assign).not.toHaveBeenCalled();
-    expect(navigateTopLevelMock).not.toHaveBeenCalled();
-    expect(container.textContent).not.toContain("Finish authorization in the opened window");
-  });
-
-  it("binds OAuth to the task even when setup resumes in the page host", async () => {
-    mockSearch.value = "source=gmail&stage=setup&intent=intent-1";
-    listGalleryMock.mockResolvedValue({ apps: [{ ...GMAIL, ownershipAvailability: { ...GMAIL.ownershipAvailability, platform_shared: true } }] });
-    connectAppMock.mockResolvedValue({ connectionId: "gmail-1", connection: { id: "gmail-1", credentialPolicy: "shared" }, auth: { kind: "oauth", startUrl: "https://example.test/unbound" } });
-    await render();
-    await act(async () => buttonByText("Continue to sign in")?.click());
-    await flushReact();
-    expect(startOAuthMock).toHaveBeenCalledWith("gmail-1", { asCurrentUser: false, interactionId: "intent-1" });
-    expect(navigateTopLevelMock).not.toHaveBeenCalledWith("https://example.test/unbound");
-  });
-
-  it.each(["2020-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"])(
-    "revalidates a cached pending enrollment before continuing (expiry %s)",
-    async (expiresAt) => {
-      mockSearch.value = "source=github&stage=setup";
-      listGalleryMock.mockResolvedValue({
-        apps: [{
-          ...GITHUB,
-          methods: GITHUB.methods.filter((method) => !method.oauthStrategy),
-          ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-        }],
-      });
-      getCloudConnectorEnrollmentMock.mockResolvedValue({
-        configured: false,
-        status: "pending",
-        brokerBaseUrl: "https://my-staging.paperclip.app",
-        instanceId: "inst-test",
-        environment: "staging",
-        origins: [],
-        verificationUrl: "https://my-staging.paperclip.app/connections/enroll?id=cached",
-        expiresAt,
-      });
-
-      await render();
-      await act(async () => {
-        buttonByText("Continue")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      await flushReact();
-
-      expect(startCloudConnectorEnrollmentMock).toHaveBeenCalledWith("Paperclip", "/apps/connect?source=github&stage=setup",
-      );
-      expect(navigateTopLevelMock).toHaveBeenCalledWith(
-        "https://my-staging.paperclip.app/connections/enroll?id=enroll-test",
-      );
-      expect(navigateTopLevelMock).not.toHaveBeenCalledWith(
-        "https://my-staging.paperclip.app/connections/enroll?id=cached",
-      );
-    },
-  );
-
   it("labels GitHub's setup transition as the provider handoff it now is", async () => {
     mockSearch.value = "source=github";
     listGalleryMock.mockResolvedValue({ apps: [GITHUB_MANAGED] });
@@ -1569,8 +1312,6 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(handoff).toBeDefined();
     expect(handoff?.disabled).toBe(false);
 
-    await openAccessAdvanced();
-    expect(container.textContent).toContain("How do you want to connect?");
     expect(startOAuthMock).not.toHaveBeenCalled();
     expect(connectAppMock).not.toHaveBeenCalled();
   });
@@ -1584,299 +1325,6 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     const continueButton = buttonByText("Continue to Notion");
     expect(continueButton).toBeDefined();
     expect(continueButton?.querySelector(".lucide-arrow-up-right")).not.toBeNull();
-  });
-
-  it("keeps GitHub's personal identity defaults while its managed method awaits enrollment", async () => {
-    mockParams.appKey = "github";
-    listGalleryMock.mockResolvedValue({
-      apps: [{
-        ...GITHUB,
-        methods: GITHUB.methods.filter((method) => !method.oauthStrategy),
-        ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-      }],
-    });
-    getCloudConnectorEnrollmentMock.mockResolvedValueOnce({
-      configured: false,
-      status: "not_configured",
-      brokerBaseUrl: "https://my-staging.paperclip.app",
-      instanceId: null,
-      environment: "staging",
-      origins: [],
-    });
-
-    await render();
-
-    expect(container.textContent).toContain("Connects as you");
-    await openAccessAdvanced();
-    expect(radioContaining("My GitHub account")?.getAttribute("aria-checked")).toBe("true");
-    expect(radioContaining("Any agent")?.getAttribute("aria-checked")).toBe("true");
-    expect(container.textContent).toContain("Which agents may use your GitHub when you’re responsible?");
-    // Enrolment is the screen; its own action is the only primary one.
-    expect(buttonByText("Connect with Paperclip")).toBeDefined();
-    expect(buttonByText("Continue to GitHub")).toBeUndefined();
-
-    await passAccessStep();
-
-    expect(container.textContent).toContain("Connect with Paperclip");
-    expect(container.textContent).not.toContain("GitHub token");
-  });
-
-  it("restores the setup step after the one-time enrollment callback", async () => {
-    mockSearch.value = "source=github&stage=setup&cloud_connector=enrolled";
-    listGalleryMock.mockResolvedValueOnce({ apps: [GITHUB_MANAGED] });
-
-    await render();
-
-    expect(container.textContent).toContain("Continue to GitHub");
-    expect(container.textContent).not.toContain("Connect GitHub as");
-    expect(container.textContent).not.toContain("Connect with Paperclip");
-  });
-
-  it("explains unavailable GitHub sign-in without silently switching to a PAT", async () => {
-    mockSearch.value = "source=github&stage=setup&cloud_connector=enrolled";
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [{
-        ...GITHUB,
-        methods: GITHUB.methods.filter((method) => !method.oauthStrategy),
-        ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-      }],
-    });
-
-    await render();
-
-    expect(container.textContent).not.toContain("Chat with an agent");
-    expect(container.textContent).not.toContain("GitHub App ID");
-    expect(container.textContent).toContain("GitHub sign-in is unavailable");
-    expect(container.textContent).not.toContain("Your GitHub key");
-    expect(container.querySelector('input[type="password"]')).toBeNull();
-    expect(buttonByText("Try again")?.disabled).toBe(false);
-
-    listGalleryMock.mockResolvedValue({ apps: [GITHUB_MANAGED] });
-    await act(async () => buttonByText("Try again")!.click());
-    await flushReact();
-    expect(container.textContent).toContain("Continue to GitHub");
-    expect(container.textContent).not.toContain("GitHub sign-in is unavailable");
-  });
-
-  it("keeps GitHub sign-in intent when enrollment recovery reveals an unavailable profile", async () => {
-    mockSearch.value = "source=github&stage=setup&cloud_connector=enrolled";
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [{
-        ...GITHUB,
-        methods: GITHUB.methods.filter((method) => !method.oauthStrategy),
-        ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-      }],
-    });
-    getCloudConnectorEnrollmentMock
-      .mockRejectedValueOnce(new Error("Cloud unavailable"))
-      .mockResolvedValueOnce({
-        configured: true,
-        status: "active",
-        brokerBaseUrl: "https://my-staging.paperclip.app",
-        instanceId: "inst-test",
-        environment: "staging",
-        origins: ["https://paperclip.example.test"],
-      });
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-    await render(queryClient);
-
-    expect(container.textContent).toContain("Paperclip couldn’t check Cloud registration. Try again.");
-    expect(container.textContent).not.toContain("Your GitHub key");
-
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ["cloud-connector", "enrollment"] });
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("GitHub sign-in is unavailable");
-    expect(container.textContent).not.toContain("Your GitHub key");
-    expect(buttonByText("Try again")?.disabled).toBe(false);
-  });
-
-  it("preserves a dedicated agent identity across the full-page enrollment callback", async () => {
-    mockParams.appKey = "github";
-    listGalleryMock.mockResolvedValue({
-      apps: [{
-        ...GITHUB,
-        methods: GITHUB.methods.filter((method) => !method.oauthStrategy),
-        ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-      }],
-      capabilities: {
-        canCreateOrganizationGrant: true,
-        organizationGrantReason: null,
-        canSetCompanyInstall: true,
-        companyInstallReason: null,
-      },
-    });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({
-      configured: false,
-      status: "not_configured",
-      brokerBaseUrl: "https://my-staging.paperclip.app",
-      instanceId: null,
-      environment: "staging",
-      origins: [],
-    });
-
-    await render();
-    await openAccessAdvanced();
-    await act(async () => {
-      radioContaining("A dedicated account for an agent")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await act(async () => {
-      buttonByText("Select agents")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await act(async () => {
-      document.body.querySelector<HTMLElement>('[aria-label="Allow Ada"]')
-        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await act(async () => {
-      buttonByText("Connect with Paperclip")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(JSON.parse(window.sessionStorage.getItem(
-      "paperclip.connector-enrollment-access:github",
-    ) ?? "null")).toEqual({
-      grantKind: "agent",
-      installChoice: "specific",
-      agentIds: ["agent-1"],
-    });
-
-    await act(async () => mountedRoot?.unmount());
-    mountedRoot = null;
-    container.innerHTML = "";
-    mockParams.appKey = undefined;
-    mockSearch.value = "source=github&stage=setup&cloud_connector=enrolled";
-    mockCompany.value = { organization: null };
-    listGalleryMock.mockResolvedValue({ apps: [GITHUB_MANAGED] });
-    getCloudConnectorEnrollmentMock.mockResolvedValue({
-      configured: true,
-      status: "active",
-      brokerBaseUrl: "https://my-staging.paperclip.app",
-      instanceId: "inst-test",
-      environment: "staging",
-      origins: ["https://paperclip.example.test"],
-    });
-
-    const coldLoadClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    await render(coldLoadClient);
-
-    expect(window.sessionStorage.getItem("paperclip.connector-enrollment-access:github")).toBeNull();
-    mockCompany.value = {
-      organization: { id: "company-1", name: "Paperclip" },
-    };
-    await act(async () => {
-      mountedRoot?.render(
-        <QueryClientProvider client={coldLoadClient}>
-          <TooltipProvider><AppsConnect /></TooltipProvider>
-        </QueryClientProvider>,
-      );
-    });
-    await flushReact();
-    await flushReact();
-
-    expect(container.textContent).toContain("Connects as a dedicated agent account");
-    expect(window.sessionStorage.getItem(
-      "paperclip.connector-enrollment-access:github",
-    )).toBeNull();
-    await act(async () => {
-      buttonByText("Continue to GitHub")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledWith(expect.objectContaining({
-      galleryKey: "github",
-      grantKind: "agent",
-      subjectAgentId: "agent-1",
-    }));
-  });
-
-  it.each([...new Set(Object.values(GOOGLE_WORKSPACE_CONNECTOR_PROFILES).map((profile) => profile.appSlug))]
-    .flatMap((slug) => [false, true].map((enrollmentReturn) => ({ slug, enrollmentReturn }))))(
-    "preserves personal Workspace access for $slug when changing method (enrollment return: $enrollmentReturn)",
-    async ({ slug, enrollmentReturn }) => {
-      const definition = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === slug)!;
-      const readMethod = definition.methods.find((method) => method.key === "paperclip-read")!;
-      mockSearch.value = enrollmentReturn
-        ? `source=${slug}&stage=setup&cloud_connector=enrolled`
-        : `source=${slug}`;
-      if (enrollmentReturn) {
-        window.sessionStorage.setItem(`paperclip.connector-enrollment-access:${slug}`, JSON.stringify({
-          companyId: "company-1", grantKind: "user", installChoice: "all", agentIds: [],
-        }));
-      }
-      listGalleryMock.mockResolvedValue({ apps: [{
-        ...definition, ownershipAvailability: { ...definition.ownershipAvailability, platform_shared: true },
-      }] });
-      await render();
-      await openAccessAdvanced();
-      if (!enrollmentReturn) {
-        await act(async () => {
-          radioContaining("Just me")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-        });
-        await flushReact();
-      }
-
-      if (definition.methods.some((method) => method.capabilityProfile?.key !== "read")) {
-        const readChoice = radioContaining(readMethod.capabilityProfile!.label);
-        expect(readChoice).not.toBeNull();
-        await act(async () => {
-          readChoice!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-        });
-      }
-      await flushReact();
-      // Change auth methods too, including apps with only one capability.
-      expect(container.textContent).not.toContain("Connect with Paperclip");
-      expect(container.textContent).not.toContain("needs its own OAuth app");
-      expect(buttonByText("Continue to sign in")?.disabled).toBe(false);
-      const customerAuth = buttonByText("Use your own Google OAuth app");
-      expect(customerAuth).toBeDefined();
-      expect(customerAuth?.getAttribute("aria-expanded")).toBe("false");
-      await act(async () => {
-        customerAuth!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      await flushReact();
-      expect(container.textContent).toContain("needs its own OAuth app");
-      expect(container.textContent).toContain("Client ID");
-      expect(buttonByText("Continue to sign in")?.disabled).toBe(true);
-      const managedAuth = buttonByText("Use Paperclip instead");
-      expect(managedAuth).toBeDefined();
-      expect(managedAuth?.getAttribute("aria-expanded")).toBe("true");
-      const fieldsRegion = document.getElementById(managedAuth!.getAttribute("aria-controls")!);
-      expect(fieldsRegion?.getAttribute("role")).toBe("region");
-      expect(fieldsRegion?.textContent).toContain("Client ID");
-      await act(async () => {
-        managedAuth!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      await flushReact();
-      expect(container.textContent).not.toContain("needs its own OAuth app");
-      await act(async () => {
-        buttonByText("Continue to sign in")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      await flushReact();
-      expect(connectAppMock).toHaveBeenCalledWith(expect.objectContaining({
-        galleryKey: slug, connectionMethodKey: "paperclip-read", grantKind: "user",
-      }));
-  });
-
-  it("never renders self-host enrollment when the connector identity is already active", async () => {
-    mockSearch.value = "source=gmail&stage=setup";
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [{
-        ...GMAIL,
-        methods: GMAIL.methods.filter((method) => !method.oauthStrategy),
-        ownershipAvailability: { platform_shared: false, customer: true, dcr: true },
-      }],
-    });
-
-    await render();
-
-    expect(container.textContent).not.toContain("You must connect this instance to Paperclip");
-    expect(container.textContent).not.toContain("Connect with Paperclip");
   });
 
   it("keeps Google Drive prerequisites off access and defaults to its write-capable method", async () => {
@@ -2006,14 +1454,10 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
 
   it("opens the selected app directly on its setup route", async () => {
     mockParams.appKey = "github";
+    listGalleryMock.mockResolvedValue({ apps: [GITHUB] });
     await render();
 
-    // PAP-659: a deep-linked app lands on its one connect screen. Identity and
-    // reach are stated there and changed in the same Advanced disclosure.
-    expect(container.textContent).toContain("Connects for everyone in your organization");
-    await openAccessAdvanced();
-    expect(container.textContent).toContain("Connect GitHub as");
-
+    // PAP-659: a deep-linked app lands on its one connect screen.
     expect(container.textContent).toContain("Connect GitHub");
     expect(container.textContent).not.toContain("Pick the app you want your agents to use.");
   });
@@ -2331,7 +1775,6 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     getConnectionMock.mockResolvedValue({ id: "conn-github", status: "active" });
     const dialogRoot = await render(undefined, false, <ConnectionSetupFlow host="dialog" serviceSlug="github" forceNewConnection onComplete={onComplete} />);
     await passAccessStep();
-    await act(async () => buttonByText("Continue to GitHub")!.click());
     await flushReact();
     await flushReact();
     expect(connectAppMock, container.textContent ?? "").toHaveBeenCalled();
@@ -3448,14 +2891,14 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     await render();
 
     await act(async () => {
-      buttonContaining("GitHub")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      buttonContaining("Similarweb")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
     await passAccessStep();
 
-    expect(container.textContent).toContain("Connect GitHub");
+    expect(container.textContent).toContain("Connect Similarweb");
     expect(container.querySelector('input[placeholder="My app"]')).toBeNull();
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?source=github");
+    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?source=similarweb");
   });
 
   it("keeps the originating connection intent in wizard URLs", async () => {
@@ -3464,11 +2907,11 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     await render();
 
     await act(async () => {
-      buttonContaining("GitHub")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      buttonContaining("Similarweb")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
     expect(mockNavigate).toHaveBeenCalledWith(
-      `/apps/connect?source=github&intent=${interactionId}`,
+      `/apps/connect?source=similarweb&intent=${interactionId}`,
     );
 
     await passAccessStep();
@@ -3477,10 +2920,10 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
 
   it("steps back from the single connect screen straight to Connectors", async () => {
     mockSearch.value = "";
-    mockParams.appKey = "github";
+    mockParams.appKey = "similarweb";
     await render();
     await passAccessStep();
-    expect(container.textContent).toContain("Connect GitHub");
+    expect(container.textContent).toContain("Connect Similarweb");
 
     // PAP-659: there is no Access step to return to, so Back is a single hop
     // out of the connector rather than a two-hop wizard retreat.
@@ -3497,7 +2940,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     await render();
 
     await act(async () => {
-      buttonContaining("GitHub")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      buttonContaining("Similarweb")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
     await passAccessStep();
@@ -3511,27 +2954,27 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     await flushReact();
 
     expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?source=github");
+    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?source=similarweb");
     const [input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({ galleryKey: "github", name: "GitHub for the organization" });
+    expect(input).toMatchObject({ galleryKey: "similarweb", name: "Similarweb for the organization" });
   });
 
   it("continues an exact credential-based draft instead of creating a replacement", async () => {
     const connectionId = "33333333-3333-4333-8333-333333333333";
-    mockSearch.value = `source=github&resume=${connectionId}`;
-    listGalleryMock.mockResolvedValueOnce({ apps: [GITHUB] });
+    mockSearch.value = `source=similarweb&resume=${connectionId}`;
+    listGalleryMock.mockResolvedValueOnce({ apps: [SIMILARWEB] });
     listApplicationsMock.mockResolvedValueOnce({
-      applications: [{ id: "app-github", status: "active", metadata: { sourceTemplateKey: "github" } }],
+      applications: [{ id: "app-similarweb", status: "active", metadata: { sourceTemplateKey: "similarweb" } }],
     });
     listConnectionsMock.mockResolvedValueOnce({
       connections: [{
         id: connectionId,
-        applicationId: "app-github",
-        name: "Engineering GitHub for the organization",
+        applicationId: "app-similarweb",
+        name: "Engineering Similarweb for the organization",
         authKind: "api_key",
         credentialPolicy: "shared",
         status: "draft",
-        config: { sourceTemplateKey: "github", connectionMethodKey: "mcp-key" },
+        config: { sourceTemplateKey: "similarweb", connectionMethodKey: "mcp-api-key" },
         transportConfig: {},
       }],
     });
@@ -3549,10 +2992,10 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
 
     expect(connectAppMock).toHaveBeenCalledTimes(1);
     expect(connectAppMock.mock.calls[0]?.[0]).toMatchObject({
-      galleryKey: "github",
-      connectionMethodKey: "mcp-key",
+      galleryKey: "similarweb",
+      connectionMethodKey: "mcp-api-key",
       resumeConnectionId: connectionId,
-      name: "Engineering GitHub for the organization",
+      name: "Engineering Similarweb for the organization",
       credentialValues: { "credentials.authorization": "replacement-key" },
     });
   });
@@ -3561,7 +3004,7 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     await render();
 
     await act(async () => {
-      buttonContaining("GitHub")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      buttonContaining("Similarweb")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
     await passAccessStep();
@@ -3577,8 +3020,8 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(connectAppMock).toHaveBeenCalledTimes(1);
     const [input] = connectAppMock.mock.calls[0];
     expect(input).toMatchObject({
-      galleryKey: "github",
-      name: "GitHub for the organization",
+      galleryKey: "similarweb",
+      name: "Similarweb for the organization",
     });
   });
 
@@ -3955,46 +3398,6 @@ describe("AppsConnect — guided generic MCP flow (PAP-17087)", () => {
     // two-step set the pasted endpoint never walked.
     expect(stepLabelsOnScreen()).toEqual(stepsBeforeHandoff);
     expect(stepDotCount()).toBe(stepsBeforeHandoff.length);
-  });
-
-  it("exchanges a managed connect response in the tenant without opening Cloud confirmation", async () => {
-    const session = "managed_background_session_1234";
-    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-      input === "/cloud/connections/handoff"
-        ? Response.json({ authorizationUrl: "https://provider.example.test/authorize?state=managed" })
-        : new Response(null, { status: 404 }));
-    connectAppMock.mockResolvedValue({
-      connectionId: "conn-1",
-      application: { id: "app-1", name: "mcp.example.test" },
-      connection: { id: "conn-1", credentialPolicy: "shared", status: "draft" },
-      actions: { readOnly: [], canMakeChanges: [] },
-      catalog: [],
-      suggestedDefaults: {},
-      auth: {
-        kind: "oauth",
-        startUrl: "https://my.paperclip.app/connections/confirm?session=legacy",
-        handoff: { kind: "paperclip_cloud", session },
-      },
-    });
-    await render();
-    await gotoLinkFrame(container, "https://mcp.example.test/mcp");
-    await act(async () => {
-      buttonByText("Check link")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await flushReact();
-    await flushReact();
-
-    expect(request).toHaveBeenCalledWith("/cloud/connections/handoff", expect.objectContaining({
-      method: "POST",
-      body: JSON.stringify({ session }),
-    }));
-    await vi.waitFor(() => {
-      expect(navigateTopLevelMock).toHaveBeenCalledWith(
-        "https://provider.example.test/authorize?state=managed",
-      );
-    });
-    expect(navigateTopLevelMock).not.toHaveBeenCalledWith(expect.stringContaining("/connections/confirm"));
   });
 
   /**

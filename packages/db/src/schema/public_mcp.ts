@@ -106,7 +106,7 @@ export const mcpEventSubscriptions = pgTable("mcp_event_subscriptions", {
   name: text("name").notNull(),
   taskId: uuid("task_id").notNull(),
   arguments: jsonb("arguments").$type<Record<string, unknown>>().notNull(),
-  // URL, signing keys and optional Cloud authority, encrypted with the instance secret provider.
+  // URL and signing keys, encrypted with the instance secret provider.
   deliveryMaterial: jsonb("delivery_material").$type<Record<string, unknown>>().notNull(),
   verifiedAt: timestamp("verified_at", { withTimezone: true }).notNull(),
   startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),

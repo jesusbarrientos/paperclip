@@ -196,7 +196,7 @@ describe("pluginLoader.loadAll error retry", () => {
       mockRegistry.getById.mockResolvedValue(plugin);
       const loader = pluginLoader({} as Db, {
         localPluginDir: root,
-        assertPackageActivation: distributionPluginActivationGuard(root, [], []),
+        assertPackageActivation: distributionPluginActivationGuard(root, []),
       }, runtime);
       const result = await loader.loadSingle(plugin.id);
       expect(result.success).toBe(false);

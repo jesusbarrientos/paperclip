@@ -1,6 +1,5 @@
 export { organizations } from "./organizations.js";
 export { transferRuns } from "./transfer_runs.js";
-export { onboardingSeeds } from "./onboarding_seeds.js";
 export { authUsers, authSessions, authAccounts, authVerifications } from "./auth.js";
 export { instanceSettings } from "./instance_settings.js";
 export { instanceUserRoles } from "./instance_user_roles.js";

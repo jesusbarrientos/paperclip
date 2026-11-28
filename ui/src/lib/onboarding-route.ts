@@ -9,11 +9,8 @@ export const ONBOARDING_MISSION_STEP = 2;
 /**
  * The wizard step that asks for the first agent.
  *
- * A company that already has its mission has answered steps 1 and 2 — Cloud
- * collects both at signup and the seed writes the mission as a company-level
- * goal. Opening such a company on "what is the mission?" asks the customer
- * something they answered minutes earlier on another origin, which is the
- * seam the seeded arc exists to remove.
+ * A company that already exists has answered steps 1 and 2, so the wizard
+ * opens straight onto the agent step.
  */
 export const ONBOARDING_AGENT_STEP = 3;
 
@@ -26,11 +23,8 @@ export type ExistingCompanyOnboardingStep =
  *
  * This used to branch on whether the company had a mission, sending a company
  * without one to `ONBOARDING_MISSION_STEP` first. Onboarding no longer asks —
- * the mission is collected later, in the tenant app — so the branch had become
- * a way to reach a question the arc had stopped asking. It survived because
- * Cloud's naming screen dropped its own mission field, which left every
- * Cloud-created company looking mission-less on arrival, and so every walk
- * detoured through a step the design had removed.
+ * the mission is collected later — so the branch had become a way to reach a
+ * question the arc had stopped asking.
  *
  * The parameter is gone rather than ignored: callers were running a goal lookup
  * to compute it, and an argument that cannot change the answer is an invitation
@@ -43,18 +37,11 @@ export function onboardingStepForCompany(): ExistingCompanyOnboardingStep {
 export function resolveRouteOnboardingOptions(params: {
   pathname: string;
   organization: { id: string } | null;
-  /**
-   * Organization creation lives on Cloud for a managed stack (in-app creation
-   * is a 403 floor), so there a bare `/onboarding` must never open the create
-   * wizard: it would be a dead end wearing a form.
-   */
-  cloudManaged?: boolean;
 }): { initialStep: 1 | ExistingCompanyOnboardingStep; companyId?: string } | null {
   if (!isOnboardingPath(params.pathname)) return null;
   if (params.organization) {
     return { initialStep: onboardingStepForCompany(), companyId: params.organization.id };
   }
-  if (params.cloudManaged) return null;
   return { initialStep: 1 };
 }
 
@@ -66,11 +53,6 @@ export function resolveRouteOnboardingOptions(params: {
  * show. The dashboard already says so in a banner with a "Create one here"
  * link, which asks the customer to notice a problem the product could simply
  * fix for them.
- *
- * It also closes the gap a Cloud-provisioned stack falls into. Cloud creates
- * the company before the tenant boots, so `shouldRedirectCompanylessRouteToOnboarding`
- * never fires — a seeded customer arrives at an empty dashboard having just
- * answered a signup flow, and nothing routes them onward.
  *
  * `agentsLoaded` is required rather than optional on purpose. Callers hold
  * agents as `Agent[] | undefined` while the query is in flight, and an absent

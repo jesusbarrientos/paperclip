@@ -16,11 +16,6 @@ import {
   resolveConnectionMethodServerUrl,
 } from "./app-definitions.js";
 import {
-  GOOGLE_WORKSPACE_CONNECTOR_PROFILE_IDS,
-  GOOGLE_WORKSPACE_CONNECTOR_PROFILES,
-  type GoogleWorkspaceConnectorProfileId,
-} from "./google-workspace-connectors.js";
-import {
   BLOCKED_MCP_PROVIDERS,
   SELF_SERVE_MCP_CANDIDATES,
   SELF_SERVE_MCP_RESEARCH,
@@ -30,7 +25,7 @@ import { appDefinitionSchema, appDefinitionsSchema } from "./validators/app-defi
 
 const googleScope = (scope: string) =>
   `https://www.googleapis.com/auth/${scope}`;
-const GOOGLE_WORKSPACE_PROFILE_EXPECTATIONS = [
+const GOOGLE_WORKSPACE_METHOD_EXPECTATIONS = [
   {
     profile: "gmail.read",
     appSlug: "gmail",
@@ -209,7 +204,7 @@ const GOOGLE_WORKSPACE_PROFILE_EXPECTATIONS = [
     writeTools: [],
   },
 ] as const satisfies ReadonlyArray<{
-  profile: GoogleWorkspaceConnectorProfileId;
+  profile: string;
   appSlug: string;
   serverUrl: string;
   capability: "read" | "write" | "draft";
@@ -289,7 +284,8 @@ describe("AppDefinition catalog", () => {
   it("separates GitHub tools from the review bot without changing the provider identity", () => {
     const github = getConnectableAppDefinition("github")!;
     const bot = getConnectableAppDefinition("github-code-review-bot")!;
-    expect(github.methods.map((method) => method.key)).toEqual(["managed", "mcp-key"]);
+    expect(github.methods.map((method) => method.key)).toEqual(["instance-app"]);
+    expect(github.methods[0]).toMatchObject({ auth: "oauth", oauthStrategy: "instance_github_app", grantKinds: ["user", "agent"] });
     expect(github.methods.every((method) => method.purpose === "tool")).toBe(true);
     expect(bot.name).toBe("GitHub Code Review Bot");
     expect(bot.methods).toHaveLength(1);
@@ -573,11 +569,8 @@ describe("AppDefinition catalog", () => {
         (field) => field.key === "readOnly",
       )?.defaultValue,
     ).toBe(false);
-    expect(method("asana")).toMatchObject({
-      key: "managed", ownershipModes: ["platform_shared"], connectorProfile: "asana.mcp",
-      defaults: { serverUrl: "https://mcp.asana.com/v2/mcp", scopesHint: ["default"] },
-    });
-    expect(APP_DEFINITIONS.find((app) => app.slug === "asana")?.methods[1]).toMatchObject({
+    expect(APP_DEFINITIONS.find((app) => app.slug === "asana")?.methods.map((candidate) => candidate.key)).toEqual(["mcp-own-oauth"]);
+    expect(APP_DEFINITIONS.find((app) => app.slug === "asana")?.methods[0]).toMatchObject({
       key: "mcp-own-oauth", ownershipModes: ["customer"], oauthClientSecretRequired: true,
       defaults: { discoveryUrl: "https://mcp.asana.com/.well-known/oauth-protected-resource/v2" },
       consoleLinks: { register: "https://app.asana.com/0/my-apps" },
@@ -655,20 +648,12 @@ describe("AppDefinition catalog", () => {
       getRecommendedConnectionMethod(
         gmail.methods.filter((candidate) =>
           [
-            "paperclip-read",
             "customer-read-oauth",
             "customer-draft-oauth",
           ].includes(candidate.key),
         ),
       )?.key,
     ).toBe("customer-draft-oauth");
-    expect(
-      getRecommendedConnectionMethod(
-        gmail.methods.filter(
-          (candidate) => candidate.capabilityProfile?.key === "draft",
-        ),
-      )?.key,
-    ).toBe("paperclip-draft");
     expect(
       getRecommendedConnectionMethod(
         gmail.methods.filter(
@@ -799,52 +784,18 @@ describe("AppDefinition catalog", () => {
     for (const blocked of BLOCKED_MCP_PROVIDERS)
       expect(definitions.has(blocked.slug)).toBe(false);
   });
-  it("keeps all Google Workspace profiles aligned with their app, endpoint, scopes, ownership, risk, and write policy", () => {
-    expect(GOOGLE_WORKSPACE_CONNECTOR_PROFILE_IDS).toEqual(
-      GOOGLE_WORKSPACE_PROFILE_EXPECTATIONS.map((entry) => entry.profile),
-    );
-    expect(Object.keys(GOOGLE_WORKSPACE_CONNECTOR_PROFILES)).toEqual([
-      ...GOOGLE_WORKSPACE_CONNECTOR_PROFILE_IDS,
-    ]);
-    for (const expected of GOOGLE_WORKSPACE_PROFILE_EXPECTATIONS) {
-      expect(
-        GOOGLE_WORKSPACE_CONNECTOR_PROFILES[expected.profile],
-        expected.profile,
-      ).toEqual({
-        appSlug: expected.appSlug,
-        serverUrl: expected.serverUrl,
-        scopes: expected.scopes,
-        writeTools: expected.writeTools,
-      });
+  it("keeps every Google Workspace customer-owned method aligned with its app, endpoint, scopes, and risk", () => {
+    for (const expected of GOOGLE_WORKSPACE_METHOD_EXPECTATIONS) {
       const app = APP_DEFINITIONS.find(
         (candidate) => candidate.slug === expected.appSlug,
       );
-      const managed = app?.methods.find(
-        (method) => method.connectorProfile === expected.profile,
-      );
-      expect(managed, expected.profile).toMatchObject({
-        auth: "oauth",
-        oauthStrategy: "paperclip_cloud_connector",
-        connectorProfile: expected.profile,
-        capabilityProfile: { key: expected.capability },
-        grantKinds: ["user", "organization"],
-        ownershipModes: ["platform_shared"],
-        defaults: {
-          serverUrl: expected.serverUrl,
-          scopesHint: expected.scopes,
-        },
-        riskTier: expected.riskTier,
-      });
-      expect(managed?.riskTier, `${expected.profile}:write-risk`).toBe(
-        expected.writeTools.length > 0 ? "S4" : "S3",
-      );
+      expect(app?.methods.every((method) => method.oauthStrategy === undefined), expected.appSlug).toBe(true);
       const customer = app?.methods.find(
         (method) =>
           method.auth === "oauth" &&
-          method.oauthStrategy === undefined &&
           method.capabilityProfile?.key === expected.capability,
       );
-      expect(customer, `${expected.profile}:customer-fallback`).toMatchObject({
+      expect(customer, `${expected.profile}:customer-oauth`).toMatchObject({
         grantKinds: ["user", "organization"],
         ownershipModes: ["customer"],
         defaults: {

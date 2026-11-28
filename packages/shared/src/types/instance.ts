@@ -15,28 +15,10 @@ export const DEFAULT_BACKUP_RETENTION: BackupRetentionPolicy = {
   monthlyMonths: 1,
 };
 
-/**
- * Instance-wide execution policy.
- *
- * - `"any"` (default / absent): unrestricted — any environment driver (local,
- *   ssh, sandbox) may run agents. Preserves single-tenant / local-trusted
- *   behavior.
- * - `"kubernetes"`: force ALL agent execution onto the Kubernetes
- *   sandbox-provider environment and REFUSE local/in-process execution. Used by
- *   shared cloud (cloud_tenant) instances so untrusted tenant agents can never
- *   run in the server process or on an unsandboxed local/ssh adapter.
- */
-export type InstanceExecutionMode = "kubernetes" | "any";
-
 export interface InstanceGeneralSettings {
   censorUsernameInLogs: boolean;
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
   backupRetention: BackupRetentionPolicy;
-  /**
-   * Execution policy. Absent/`"any"` = unrestricted; `"kubernetes"` forces the
-   * Kubernetes sandbox provider and denies local/ssh execution.
-   */
-  executionMode?: InstanceExecutionMode;
 }
 
 export interface InstanceExperimentalSettings {
@@ -47,11 +29,6 @@ export interface InstanceExperimentalSettings {
    */
   enableNativeRunner: boolean;
   enableAiConnectionRouters: boolean;
-  /**
-   * Hide the local environment and run all agents in the platform-managed
-   * sandbox environment. Run selection refuses local while this is on.
-   */
-  enableManagedSandboxOnly: boolean;
   enableIsolatedWorkspaces: boolean;
   /**
    * Move the execution workspace default for a project that carries no policy
@@ -115,14 +92,6 @@ export interface InstanceExperimentalSettings {
   enableWorkspaceBranchReconcileForward: boolean;
   enableWorkspaceDirtyQuarantineRepair: boolean;
   /**
-   * On cloud-managed instances, grant the stack owner instance-admin access
-   * to their own dedicated instance. Elevation is computed per request at the
-   * trusted-header auth boundary (owner stack role + this flag); no
-   * `instance_user_roles` row is ever written. Inert on self-hosted
-   * instances, which have no trusted cloud tenant path.
-   */
-  enableOwnerInstanceAdmin: boolean;
-  /**
    * Kill switch for the sandbox duplex command-stream bridge. Default off. The
    * host reads this per run before it selects the callback bridge transport.
    * Off forces the file bridge for every run with no manifest change and no
@@ -153,39 +122,11 @@ export interface InstanceExperimentalSettings {
   worktreeRunExecutionActivationInstanceId: string | null;
 }
 
-/**
- * Boolean feature-flag keys of the experimental settings — the only keys a
- * cloud managed-config overlay may target. Server-managed bookkeeping fields
- * (activation cutoffs, lookback hours) are excluded by construction.
- */
-export type ManagedExperimentalFeatureKey = {
-  [K in keyof InstanceExperimentalSettings]-?: InstanceExperimentalSettings[K] extends boolean
-    ? K
-    : never;
-}[keyof InstanceExperimentalSettings];
-
-export const PAPERCLIP_CLOUD_MANAGED_BY = "paperclip-cloud" as const;
-
-/** Per-key metadata attached to settings responses for cloud-overlaid keys. */
-export interface ManagedSettingMetadata {
-  managed: true;
-  managedBy: typeof PAPERCLIP_CLOUD_MANAGED_BY;
-}
-
-/**
- * Experimental settings as returned by the settings API. On cloud-managed
- * instances (`PAPERCLIP_MANAGED_CONFIG` present) `managedKeys` lists every key
- * whose value is overlaid by the harness; self-hosted responses omit it.
- */
-export interface InstanceExperimentalSettingsWithManaged extends InstanceExperimentalSettings {
-  managedKeys?: Partial<Record<ManagedExperimentalFeatureKey, ManagedSettingMetadata>>;
-}
-
 export interface InstanceSettings {
   id: string;
   defaultEnvironmentId: string | null;
   general: InstanceGeneralSettings;
-  experimental: InstanceExperimentalSettingsWithManaged;
+  experimental: InstanceExperimentalSettings;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -144,10 +144,7 @@ export function publicMcpIngressRoutes(oauth: PublicMcpOAuth, execute: ReturnTyp
             result = { events: publicMcpEventDefinitions }; break;
           case "events/subscribe": {
             if (!events) { fail(-32601, "Events are unavailable."); return; }
-            // The broker supplies its original access proof only for hosted subscriptions.
-            // It is validated against the fixed Cloud origin before being retained encrypted.
-            const authority = z.object({ token: z.string().max(24000), expiresAt: z.number() }).safeParse(meta["ai.paperclip/cloudAuthority"]);
-            result = await events.subscribe(principal!, params, authority.success ? authority.data : undefined); break;
+            result = await events.subscribe(principal!, params); break;
           }
           case "events/unsubscribe":
             if (!events) { fail(-32601, "Events are unavailable."); return; }
@@ -177,7 +174,7 @@ export function publicMcpIngressRoutes(oauth: PublicMcpOAuth, execute: ReturnTyp
 export function publicMcpManagementRoutes(oauth: PublicMcpOAuth) {
   const router = Router();
   const realUser: RequestHandler = (req, _res, next) => {
-    if (req.actor.type !== "board" || !req.actor.userId || !["session", "cloud_tenant"].includes(req.actor.source ?? "")) {
+    if (req.actor.type !== "board" || !req.actor.userId || req.actor.source !== "session") {
       throw new McpOAuthError("access_denied", "Sign in to manage assistant connections.", 401);
     }
     next();
@@ -199,12 +196,7 @@ export function publicMcpManagementRoutes(oauth: PublicMcpOAuth) {
     res.json(await oauth.consentDevice(parsed.data.userCode, req.actor, parsed.data));
   });
   router.get("/mcp/requests/:id", async (req, res) => {
-    let setupUrl: string | null = null;
-    if (process.env.PAPERCLIP_CLOUD_API_ORIGIN) {
-      const base = new URL(process.env.PAPERCLIP_CLOUD_API_ORIGIN);
-      if (base.protocol === "https:") setupUrl = new URL("/orgs/new", base).toString();
-    }
-    res.json(await oauth.describeRequest(String(req.params.id), req.actor, setupUrl));
+    res.json(await oauth.describeRequest(String(req.params.id), req.actor));
   });
   router.post("/mcp/requests/:id/consent", realUser, sameOrigin, async (req, res) => {
     const parsed = mcpConsentSchema.safeParse(req.body);

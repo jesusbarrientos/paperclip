@@ -43,7 +43,7 @@ describeEmbeddedPostgres("issue identifier routes", () => {
         type: "board",
         userId: "cloud-user-1",
         memberships: [{ membershipRole: "owner", status: "active" }],
-        source: "cloud_tenant",
+        source: "session",
         // cloud_tenant actors are never instance admins; access flows through
         // the membership grants seeded below.
         isInstanceAdmin: false,

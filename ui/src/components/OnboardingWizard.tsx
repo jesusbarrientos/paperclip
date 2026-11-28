@@ -71,7 +71,6 @@ import { instanceSettingsApi } from "../api/instanceSettings";
 import {
   resolveAdapterTestEnvironmentId,
   resolveLocalDefaultEnvironmentId,
-  resolveManagedSandboxEnvironmentId,
 } from "../lib/adapter-test-environment";
 import { queryKeys } from "../lib/queryKeys";
 import { Dialog, DialogPortal } from "@/components/ui/dialog";
@@ -112,7 +111,6 @@ import {
   canJumpToOnboardingStep,
   resolveRouteOnboardingOptions,
 } from "../lib/onboarding-route";
-import { useCloudInstance } from "../hooks/useCloudInstance";
 import { PillGuy } from "./onboarding/PillGuy";
 import { SleepingZs } from "./onboarding/SleepingZs";
 import {
@@ -438,15 +436,11 @@ function OnboardingWizardInner({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  // Managed stacks create organizations on Cloud, so the route below never
-  // resolves into the create wizard there — see resolveRouteOnboardingOptions.
-  const cloudInstance = useCloudInstance();
   const routeOnboardingOptions = organizationLoading
     ? null
     : resolveRouteOnboardingOptions({
         pathname: location.pathname,
         organization,
-        cloudManaged: Boolean(cloudInstance),
       });
   const effectiveOnboardingOpen =
     onboardingOpen || (routeOnboardingOptions !== null && !routeDismissed);
@@ -853,10 +847,7 @@ function OnboardingWizardInner({
 
   // Resolve the login environment at render time, so the wizard can decide
   // whether to show the login panel before any adapter test runs. This
-  // mirrors the agent configuration form's own resolution, including the
-  // managed-sandbox-only redirect (see AgentConfigForm.tsx:618-640). A render
-  // must not throw, so a resolver error yields no login environment rather
-  // than an error boundary.
+  // mirrors the agent configuration form's own resolution.
   const { data: loginEnvironmentList = [] } = useQuery({
     queryKey: createdCompanyId
       ? queryKeys.environments.list()
@@ -869,32 +860,11 @@ function OnboardingWizardInner({
     queryFn: () => instanceSettingsApi.get(),
     enabled: effectiveOnboardingOpen && step === 4,
   });
-  // Wanted across the whole arc, not just the connect step. The progress strip
-  // reads it too — see `enteredFromCloud` — and a value fetched only on step 4
-  // would let the strip change length as the customer walked through it.
-  const { data: experimentalSettingsForLogin } = useQuery({
-    queryKey: queryKeys.instance.experimentalSettings,
-    queryFn: () => instanceSettingsApi.getExperimental(),
-    enabled: effectiveOnboardingOpen && step >= 3 && step <= 5,
-  });
-  const resolvedLoginEnvironmentId = useMemo(() => {
-    try {
-      return resolveAdapterTestEnvironmentId({
-        agentDefaultEnvironmentId: null,
-        instanceDefaultEnvironmentId: instanceSettingsForLogin?.defaultEnvironmentId ?? null,
-        localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(loginEnvironmentList),
-        managedSandboxOnly: experimentalSettingsForLogin?.enableManagedSandboxOnly === true,
-        managedSandboxEnvironmentId: resolveManagedSandboxEnvironmentId(loginEnvironmentList),
-        visibleEnvironmentIds: loginEnvironmentList.map((environment) => environment.id),
-      });
-    } catch {
-      return null;
-    }
-  }, [
-    instanceSettingsForLogin?.defaultEnvironmentId,
-    loginEnvironmentList,
-    experimentalSettingsForLogin?.enableManagedSandboxOnly,
-  ]);
+  const resolvedLoginEnvironmentId = useMemo(() => resolveAdapterTestEnvironmentId({
+    agentDefaultEnvironmentId: null,
+    instanceDefaultEnvironmentId: instanceSettingsForLogin?.defaultEnvironmentId ?? null,
+    localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(loginEnvironmentList),
+  }), [instanceSettingsForLogin?.defaultEnvironmentId, loginEnvironmentList]);
   const resolvedLoginEnvironment = useMemo(
     () =>
       loginEnvironmentList.find((environment) => environment.id === resolvedLoginEnvironmentId) ??
@@ -1807,9 +1777,8 @@ function OnboardingWizardInner({
       // probe, which would report a false result.
       let environmentList: Environment[];
       let settings: InstanceSettings;
-      let managedSandboxOnly: boolean;
       try {
-        const [list, generalSettings, experimentalSettings] = await Promise.all([
+        const [list, generalSettings] = await Promise.all([
           queryClient.ensureQueryData({
             queryKey: queryKeys.environments.list(),
             queryFn: () => environmentsApi.list(),
@@ -1818,14 +1787,9 @@ function OnboardingWizardInner({
             queryKey: queryKeys.instance.settings,
             queryFn: () => instanceSettingsApi.get(),
           }),
-          queryClient.ensureQueryData({
-            queryKey: queryKeys.instance.experimentalSettings,
-            queryFn: () => instanceSettingsApi.getExperimental(),
-          }),
         ]);
         environmentList = list;
         settings = generalSettings;
-        managedSandboxOnly = experimentalSettings?.enableManagedSandboxOnly === true;
       } catch {
         if (!isCurrent()) return null;
         setAdapterEnvError(
@@ -1833,22 +1797,11 @@ function OnboardingWizardInner({
         );
         return null;
       }
-      // Mirror the server run-time resolution, including the managed-sandbox-only
-      // redirect: when the resolution lands on the local environment and the
-      // policy is on, probe the managed sandbox the real run uses instead. The
-      // resolver throws when no managed sandbox is available, which the outer
-      // catch surfaces as a fail-closed error rather than a local host probe.
+      // Mirror the server run-time resolution.
       const environmentId = resolveAdapterTestEnvironmentId({
         agentDefaultEnvironmentId: null,
         instanceDefaultEnvironmentId: settings?.defaultEnvironmentId ?? null,
         localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(environmentList),
-        managedSandboxOnly,
-        managedSandboxEnvironmentId: resolveManagedSandboxEnvironmentId(environmentList),
-        // The policy hides the local environment, so an instance default that
-        // still points at the hidden local row names no visible environment.
-        // Pass the visible ids so the resolver redirects that stale local
-        // default to the managed sandbox instead of sending the hidden local id.
-        visibleEnvironmentIds: environmentList.map((environment) => environment.id),
       });
       if (!isCurrent()) return null;
       const result = await agentsApi.testEnvironment(
@@ -2247,21 +2200,7 @@ function OnboardingWizardInner({
   }
 
   const isAgentArcStep = agentArcStepFor(step) !== null;
-  /**
-   * True when the organization was named in Cloud rather than here.
-   *
-   * `enableManagedSandboxOnly` is the cloud-tenant shape — the connect step
-   * already resolves its login environment through it. A tenant wearing it did
-   * not ask for the organization's name, because Cloud did, so the walk the
-   * customer is on is four steps and this is the second.
-   *
-   * A self-hosted run that enters at the agent step is a different case with
-   * the same `entryStep`: an existing company that has no agents yet. There was
-   * no naming screen before it, so its walk really is three, and it keeps the
-   * shorter strip.
-   */
-  const enteredFromCloud = experimentalSettingsForLogin?.enableManagedSandboxOnly === true;
-  const showsAgentArcStepper = isAgentArcStep && entryStep >= 3 && !enteredFromCloud;
+  const showsAgentArcStepper = isAgentArcStep && entryStep >= 3;
 
   const launchStateIncomplete = step === 5 && (!createdCompanyId || !createdAgentId);
   /**

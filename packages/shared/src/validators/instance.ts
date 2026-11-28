@@ -28,9 +28,6 @@ export const instanceGeneralSettingsSchema = z.object({
     DEFAULT_FEEDBACK_DATA_SHARING_PREFERENCE,
   ),
   backupRetention: backupRetentionPolicySchema.default(DEFAULT_BACKUP_RETENTION),
-  // Execution policy. Absent/"any" = unrestricted; "kubernetes" forces the
-  // Kubernetes sandbox provider and denies local/ssh execution (cloud_tenant).
-  executionMode: z.enum(["kubernetes", "any"]).optional(),
 }).strict();
 
 export const patchInstanceGeneralSettingsSchema = z
@@ -42,18 +39,17 @@ export const instanceExperimentalSettingsSchema = z.object({
   enableEnvironments: z.boolean().default(false),
   enableNativeRunner: z.boolean().default(true),
   enableAiConnectionRouters: z.boolean().default(false),
-  enableManagedSandboxOnly: z.boolean().default(false),
   enableIsolatedWorkspaces: z.boolean().default(false),
   enableIsolatedWorkspacesByDefault: z.boolean().default(false),
   enableStreamlinedLeftNavigation: z.boolean().default(true),
   enableStreamlinedUi: z.boolean().default(true),
   // Deprecated compatibility key. Apps is a standard product surface and is
-  // always enabled; this remains accepted so older stored rows and managed
-  // configs continue to load during upgrades.
+  // always enabled; this remains accepted so older stored rows
+  // continue to load during upgrades.
   enableApps: z.boolean().default(true),
   enablePublicMcp: z.boolean().default(false),
   enableChatConnectors: z.boolean().default(false),
-  // Compatibility only: old stored and managed values must still parse.
+  // Compatibility only: old stored values must still parse.
   enableMcpAggregators: z.boolean().default(true),
   enableMemoryConnectors: z.boolean().default(false),
   enablePipelines: z.boolean().default(false),
@@ -79,13 +75,12 @@ export const instanceExperimentalSettingsSchema = z.object({
   autoRestartDevServerWhenIdle: z.boolean().default(false),
   enableWorkspaceBranchReconcileForward: z.boolean().default(true),
   enableWorkspaceDirtyQuarantineRepair: z.boolean().default(true),
-  enableOwnerInstanceAdmin: z.boolean().default(false),
   // Kill switch for the sandbox duplex command-stream bridge. Default off. When
   // off the host keeps the file bridge for every run with no manifest change and
   // no redeploy. The host reads this per run before it selects the transport.
   enableSandboxDuplexBridge: z.boolean().default(false),
   // Deprecated compatibility key. Runner ingress follows enableNativeRunner;
-  // this remains accepted so older stored rows and managed configs keep loading.
+  // this remains accepted so older stored rows keep loading.
   enableRunnerPreviewIngress: z.boolean().default(false),
   enableWorktreeRunExecution: z.boolean().default(false),
   worktreeRunExecutionActivatedAt: z.string().datetime().nullable().default(null),
@@ -105,18 +100,6 @@ export const patchInstanceExperimentalSettingsSchema = z
   )
   .partial()
   .strip();
-
-export const managedSettingMetadataSchema = z.object({
-  managed: z.literal(true),
-  managedBy: z.literal("paperclip-cloud"),
-}).strict();
-
-// Response shape of the experimental settings endpoints: on cloud-managed
-// instances every overlaid key is listed in `managedKeys`; self-hosted
-// responses omit the field entirely.
-export const instanceExperimentalSettingsWithManagedSchema = instanceExperimentalSettingsSchema.extend({
-  managedKeys: z.record(z.string(), managedSettingMetadataSchema).optional(),
-}).strict();
 
 export const patchInstanceSettingsSchema = z.object({
   defaultEnvironmentId: z.string().guid().nullable().optional(),
@@ -149,7 +132,7 @@ export const instanceSettingsSchema = z.object({
   id: z.string().guid(),
   defaultEnvironmentId: z.string().guid().nullable(),
   general: instanceGeneralSettingsSchema,
-  experimental: instanceExperimentalSettingsWithManagedSchema,
+  experimental: instanceExperimentalSettingsSchema,
   createdAt: z.union([z.date(), z.string().datetime()]),
   updatedAt: z.union([z.date(), z.string().datetime()]),
 }).strict();

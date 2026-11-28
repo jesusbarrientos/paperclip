@@ -64,9 +64,9 @@ vi.mock("./components/OnboardingWizardVariant", () => ({
 
 // Cloud access is unrelated to the route-table regression. Let it fall through
 // synchronously so this test does not poll its query transitions.
-vi.mock("./components/CloudAccessGate", async () => {
+vi.mock("./components/AccessGate", async () => {
   const { Outlet } = await import("react-router-dom");
-  return { CloudAccessGate: () => <Outlet /> };
+  return { AccessGate: () => <Outlet /> };
 });
 
 // Sentinel page that also reports the resolved path + query, so we can assert

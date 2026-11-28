@@ -32,7 +32,7 @@ const apiPrefixes: Record<string, string> = {
   "chat-channels.ts": "/api",
   "slack-tools.ts": "/api",
   "email.ts": "/api",
-  "cloud.ts": "/api/cloud",
+  "github-app.ts": "/api",
   "companies.ts": "/api/organization",
   "company-skills.ts": "/api",
   "company-skill-policy.ts": "/api",
@@ -57,7 +57,6 @@ const apiPrefixes: Record<string, string> = {
   "issue-tree-control.ts": "/api",
   "llms.ts": "/api",
   "managed-agent-profiles.ts": "/api",
-  "onboarding-seed.ts": "/api",
   "openapi.ts": "/api",
   "plugin-ui-static.ts": "/api",
   "plugins.ts": "/api",
@@ -107,6 +106,10 @@ const explicitOpenApiOperationCoverageExclusions = new Set([
   // board API document, while this exact exclusion keeps route coverage honest.
   "POST /api/chat-webhooks/agentmail/{publicId}",
   "POST /api/chat-webhooks/{publicId}/{provider}",
+  // The GitHub App manifest return is validated by single-use registration
+  // state and the webhook by its HMAC signature, not by a Paperclip credential.
+  "GET /api/github/app/manifest/callback",
+  "POST /api/github/app-webhook",
 ]);
 
 // The set of contract-first routes whose OpenAPI document leads the mounted

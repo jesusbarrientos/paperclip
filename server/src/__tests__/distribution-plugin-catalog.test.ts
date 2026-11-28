@@ -51,17 +51,15 @@ describe("image-owned plugin catalogs", () => {
     save([{ ...entry, digest: distributionBundleDigest(localPath) }]);
     expect(() => readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG)).toThrow();
   });
-  it("blocks a persisted plugin after deselection/removal while preserving ordinary plugins", () => {
+  it("blocks a persisted plugin after removal while preserving ordinary plugins", () => {
     const { root, localPath } = fixture();
     const entries = readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG);
     const input = { pluginKey: "acme.widget", packageRoot: localPath };
-    expect(() => distributionPluginActivationGuard(root, entries, ["acme.widget"])(input)).not.toThrow();
-    expect(() => distributionPluginActivationGuard(root, entries, ["acme.widget"])({ packageRoot: localPath })).not.toThrow();
-    expect(() => distributionPluginActivationGuard(root, entries, [])({ packageRoot: localPath })).toThrow(/not selected/);
-    expect(() => distributionPluginActivationGuard(root, entries, [])(input)).toThrow(/not selected/);
-    expect(() => distributionPluginActivationGuard(root, [], [])(input)).toThrow(/absent/);
-    expect(() => distributionPluginActivationGuard(root, [], [])({ ...input, packageRoot: path.join(root, "node_modules/acme"), installedPackagePath: localPath })).toThrow(/absent/);
-    expect(() => distributionPluginActivationGuard(root, [], [])({ pluginKey: "ordinary.plugin", packageRoot: path.join(root, "ordinary") })).not.toThrow();
+    expect(() => distributionPluginActivationGuard(root, entries)(input)).not.toThrow();
+    expect(() => distributionPluginActivationGuard(root, entries)({ packageRoot: localPath })).not.toThrow();
+    expect(() => distributionPluginActivationGuard(root, [])(input)).toThrow(/absent/);
+    expect(() => distributionPluginActivationGuard(root, [])({ ...input, packageRoot: path.join(root, "node_modules/acme"), installedPackagePath: localPath })).toThrow(/absent/);
+    expect(() => distributionPluginActivationGuard(root, [])({ pluginKey: "ordinary.plugin", packageRoot: path.join(root, "ordinary") })).not.toThrow();
   });
   it("rejects dangling catalog symlinks instead of treating them as absent", () => {
     const { root } = fixture();
@@ -72,7 +70,7 @@ describe("image-owned plugin catalogs", () => {
   it("requires catalog identity and version before activating imported manifests", () => {
     const { root, localPath } = fixture();
     const entries = readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG);
-    const guard = distributionPluginActivationGuard(root, entries, ["acme.widget"]);
+    const guard = distributionPluginActivationGuard(root, entries);
     for (const manifest of [{ id: "other.plugin", version: "1.0.0" }, { id: "acme.widget", version: "2.0.0" }]) {
       expect(() => guard({ pluginKey: "acme.widget", packageRoot: localPath, manifest: manifest as PaperclipPluginManifestV1 })).toThrow(/identity\/version/);
     }
@@ -81,7 +79,7 @@ describe("image-owned plugin catalogs", () => {
   it("binds runtime worker and UI entrypoints to the digest-verified package declarations", () => {
     const { root, localPath } = fixture();
     const entries = readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG);
-    const guard = distributionPluginActivationGuard(root, entries, ["acme.widget"]);
+    const guard = distributionPluginActivationGuard(root, entries);
     const manifest = { id: "acme.widget", version: "1.0.0", capabilities: [], entrypoints: { worker: "dist/worker.js", ui: "./dist/ui" } } as unknown as PaperclipPluginManifestV1;
     expect(() => guard({ packageRoot: localPath, manifest })).not.toThrow();
     for (const name of ["worker", "ui"] as const) {
@@ -96,7 +94,7 @@ describe("image-owned plugin catalogs", () => {
     const { root, localPath, entry, save } = fixture();
     writeFileSync(path.join(localPath, "package.json"), JSON.stringify({ version: "1.0.0", paperclipPlugin: { manifest: "./dist/manifest.js", worker: "./dist/worker.js" } }));
     save([{ ...entry, digest: distributionBundleDigest(localPath) }]);
-    const guard = distributionPluginActivationGuard(root, readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG), null);
+    const guard = distributionPluginActivationGuard(root, readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG));
     const manifest = { id: "acme.widget", version: "1.0.0", capabilities: [], entrypoints: { worker: "./dist/worker.js" } } as unknown as PaperclipPluginManifestV1;
     expect(() => guard({ packageRoot: localPath, manifest })).not.toThrow();
     manifest.entrypoints.ui = "./dist/ui";
@@ -105,7 +103,7 @@ describe("image-owned plugin catalogs", () => {
 
   it("rejects inconsistent capabilities and unapproved runtime refreshes", () => {
     const { root, localPath } = fixture();
-    const guard = distributionPluginActivationGuard(root, readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG), null);
+    const guard = distributionPluginActivationGuard(root, readDistributionPluginCatalog(root, BUNDLED_PLUGIN_CATALOG));
     const previousManifest = { id: "acme.widget", version: "1.0.0", capabilities: [], entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" } } as unknown as PaperclipPluginManifestV1;
     const manifest = { ...previousManifest, capabilities: ["issues.read" as const] };
     expect(() => guard({ packageRoot: localPath, manifest, previousManifest })).toThrow(/require approval/);

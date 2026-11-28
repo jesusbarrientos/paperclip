@@ -28,3 +28,10 @@ export function resolveAuthorizationTarget(value: string | null | undefined): Au
   if (check.ok) return { ok: true, url: check.url, host: check.host };
   return { ok: false, message: oauthEndpointUrlRejectionMessage("authorization", check.reason) };
 }
+
+/** Like {@link resolveAuthorizationTarget}, but throws the rejection message. */
+export function prepareOAuthNavigation(authorizationUrl: string | null | undefined): { url: string; host: string } {
+  const target = resolveAuthorizationTarget(authorizationUrl);
+  if (!target.ok) throw new Error(target.message);
+  return { url: target.url, host: target.host };
+}

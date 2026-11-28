@@ -22,12 +22,7 @@ export function canInviteCompanyMembers(
   return membership?.membershipRole === "owner" || membership?.membershipRole === "admin";
 }
 
-/**
- * Whether the signed-in board may invite people to the organization on a
- * self-hosted instance. Pass `enabled: false` on Cloud, where invitations live
- * in the stack's People settings and use a different rule
- * (see `useCloudInviteUrl`).
- */
+/** Whether the signed-in board may invite people to the organization. */
 export function useCanInviteCompanyMembers(enabled = true): boolean {
   const boardAccess = useQuery({
     queryKey: queryKeys.access.currentBoardAccess,

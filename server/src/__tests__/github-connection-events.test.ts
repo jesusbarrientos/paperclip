@@ -11,9 +11,8 @@ import {
   toolConnections,
 } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
-import { githubConnectionEventService } from "../services/github-connection-events.js";
+import { githubConnectionEventService, normalizeGitHubWebhook } from "../services/github-connection-events.js";
 import { subscribeLiveEvents } from "../services/live-events.js";
-import type { PaperclipCloudConnector } from "../services/paperclip-cloud-connector.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -69,7 +68,7 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       credentialPolicy: "per_user",
       status: "active",
       enabled: true,
-      config: { sourceTemplateKey: "github", oauth: { connectorProfile: "github.code" } },
+      config: { sourceTemplateKey: "github", oauth: { strategy: "instance_github_app" } },
       transportConfig: {},
     });
     await db.insert(connectionGrants).values({
@@ -80,7 +79,7 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       status: "active",
       isDefault: false,
       providerTenant: {
-        oauth: { strategy: "paperclip_cloud_connector", accessTokenExpiresAt: null },
+        oauth: { strategy: "instance_github_app", accessTokenExpiresAt: null },
         github: {
           userId: "42",
           login: "octocat",
@@ -105,48 +104,32 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       data: { provider: "github", marker: "preserved" },
     });
 
-    const leasedEvent = {
-      id: "delivery_merged_123",
-      provider: "github" as const,
-      event: "pull_request",
+    const deliveryId = "delivery_merged_123";
+    const rawBody = {
       action: "closed",
-      installationId: "101",
-      repositoryId: "99",
-      createdAt: "2026-09-04T12:00:00.000Z",
-      bindingIds: [`${grantId}_101`],
-      payload: {
-        repository: "paperclipai/paperclip",
+      installation: { id: 101 },
+      repository: { id: 99, full_name: "paperclipai/paperclip" },
+      sender: { id: 7, login: "octocat" },
+      pull_request: {
         number: 123,
         state: "closed",
         merged: true,
-        mergedAt: "2026-09-04T11:59:00.000Z",
-        updatedAt: "2026-09-04T11:59:01.000Z",
-        url: "https://github.com/paperclipai/paperclip/pull/123",
-        headRef: "feature",
-        headSha: "a".repeat(40),
-        baseRef: "master",
-        baseSha: "b".repeat(40),
+        merged_at: "2026-09-04T11:59:00.000Z",
+        updated_at: "2026-09-04T11:59:01.000Z",
+        html_url: "https://github.com/paperclipai/paperclip/pull/123",
+        head: { ref: "feature", sha: "a".repeat(40) },
+        base: { ref: "master", sha: "b".repeat(40) },
         body: "private pull request body",
         comments: [{ body: "private review comment" }],
         accessToken: "ghu_must_not_be_persisted",
         arbitraryNested: { credential: "also-must-not-be-persisted" },
       },
     };
-    let poll = 0;
-    const connector = {
-      getCapabilities: vi.fn(async () => ["github.code" as const]),
-      startAuthorization: vi.fn(),
-      claim: vi.fn(),
-      refresh: vi.fn(),
-      revoke: vi.fn(),
-      setWebhookBinding: vi.fn(async () => undefined),
-      leaseEvents: vi.fn(async () => ({ leaseId: `lease-${++poll}`, events: [leasedEvent] })),
-      acknowledgeEvents: vi.fn(async () => 1),
-    } as unknown as PaperclipCloudConnector;
     let currentTime = new Date("2026-09-04T12:00:05.000Z");
-    const service = githubConnectionEventService(db, { connector, now: () => currentTime });
+    const service = githubConnectionEventService(db, { now: () => currentTime });
+    const webhook = () => normalizeGitHubWebhook(deliveryId, "pull_request", rawBody, new Date("2026-09-04T12:00:00.000Z"));
 
-    await expect(service.pollOnce()).resolves.toMatchObject({ leased: 1, processed: 1, duplicate: 0, failed: 0 });
+    await expect(service.handleWebhook(webhook())).resolves.toBe("processed");
     const [snapshot] = await db.select().from(externalObjects).where(eq(externalObjects.id, externalObjectId));
     expect(snapshot).toMatchObject({
       statusKey: "merged",
@@ -161,7 +144,7 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
     expect(grant?.providerTenant?.github).toMatchObject({ webhookHealth: "healthy", lastWebhookAt: currentTime.toISOString() });
     const [receipt] = await db.select().from(connectionEventDeliveries).where(eq(
       connectionEventDeliveries.providerDeliveryId,
-      leasedEvent.id,
+      deliveryId,
     ));
     expect(receipt).toMatchObject({
       status: "processed",
@@ -187,20 +170,19 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       provider: "github",
       event: "pull_request",
       action: "closed",
-      deliveryId: leasedEvent.id,
+      deliveryId,
       installationId: "101",
       repositoryId: "99",
     });
-    expect(connector.acknowledgeEvents).toHaveBeenCalledTimes(1);
 
+    // GitHub redelivers on a slow or failed acknowledgement; a processed delivery is a no-op.
     currentTime = new Date(currentTime.getTime() + 6_000);
-    await expect(service.pollOnce()).resolves.toMatchObject({ leased: 1, processed: 0, duplicate: 1, failed: 0 });
+    await expect(service.handleWebhook(webhook())).resolves.toBe("duplicate");
     const [duplicateReceipt] = await db.select().from(connectionEventDeliveries).where(eq(
       connectionEventDeliveries.providerDeliveryId,
-      leasedEvent.id,
+      deliveryId,
     ));
     expect(duplicateReceipt?.attempts).toBe(1);
-    expect(connector.acknowledgeEvents).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])("applies installation events once without discarding newer verified access (refreshed: %s)", async (refreshed) => {
@@ -226,7 +208,7 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       credentialPolicy: "per_user",
       status: "active",
       enabled: true,
-      config: { sourceTemplateKey: "github", oauth: { connectorProfile: "github.code" } },
+      config: { sourceTemplateKey: "github", oauth: { strategy: "instance_github_app" } },
       transportConfig: {},
     });
     await db.insert(connectionGrants).values({
@@ -237,7 +219,7 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       status: "active",
       isDefault: false,
       providerTenant: {
-        oauth: { strategy: "paperclip_cloud_connector", accessTokenExpiresAt: null },
+        oauth: { strategy: "instance_github_app", accessTokenExpiresAt: null },
         github: {
           userId: "42",
           login: "octocat",
@@ -252,48 +234,31 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
       },
     });
 
-    const leasedEvent = {
-      id: "delivery_repository_change_101",
-      provider: "github" as const,
-      event: "installation_repositories",
+    const deliveryId = "delivery_repository_change_101";
+    const rawBody = {
       action: "added",
-      installationId: "101",
-      repositoryId: null,
-      createdAt: "2026-09-04T12:00:00.000Z",
-      bindingIds: [`${grantId}_101`],
-      payload: {
-        repositorySelection: "selected",
-        repositoriesAdded: ["201", "202"],
-        repositoriesRemoved: ["203"],
-      },
+      installation: { id: 101 },
+      repository_selection: "selected",
+      repositories_added: [{ id: 201 }, { id: 202 }],
+      repositories_removed: [{ id: 203 }],
     };
-    let poll = 0;
-    const connector = {
-      getCapabilities: vi.fn(async () => ["github.code" as const]),
-      startAuthorization: vi.fn(),
-      claim: vi.fn(),
-      refresh: vi.fn(),
-      revoke: vi.fn(),
-      setWebhookBinding: vi.fn(async () => undefined),
-      leaseEvents: vi.fn(async () => {
-        if (refreshed) {
-          const [latest] = await db.select().from(connectionGrants).where(eq(connectionGrants.id, grantId));
-          await db.update(connectionGrants).set({ providerTenant: {
-            ...latest!.providerTenant,
-            github: { ...latest!.providerTenant!.github!, lastAccessRefreshAt: "2026-09-04T12:00:02.000Z" },
-          } }).where(eq(connectionGrants.id, grantId));
-        }
-        return ({ leaseId: `lease-${++poll}`, events: [leasedEvent] });
-      }),
-      acknowledgeEvents: vi.fn(async () => 1),
-    } as unknown as PaperclipCloudConnector;
+    if (refreshed) {
+      const [latest] = await db.select().from(connectionGrants).where(eq(connectionGrants.id, grantId));
+      await db.update(connectionGrants).set({ providerTenant: {
+        ...latest!.providerTenant,
+        github: { ...latest!.providerTenant!.github!, lastAccessRefreshAt: "2026-09-04T12:00:02.000Z" },
+      } }).where(eq(connectionGrants.id, grantId));
+    }
     let currentTime = new Date("2026-09-04T12:00:05.000Z");
-    const service = githubConnectionEventService(db, { connector, now: () => currentTime });
+    const service = githubConnectionEventService(db, { now: () => currentTime });
+    const webhook = () => normalizeGitHubWebhook(
+      deliveryId, "installation_repositories", rawBody, new Date("2026-09-04T12:00:00.000Z"),
+    );
 
     const unsubscribe = subscribeLiveEvents(() => {
       throw new Error("fixture live subscriber failed");
     });
-    await expect(service.pollOnce()).resolves.toMatchObject({ processed: 1, duplicate: 0, failed: 0 });
+    await expect(service.handleWebhook(webhook())).resolves.toBe("processed");
     unsubscribe();
     let [grant] = await db.select().from(connectionGrants).where(eq(connectionGrants.id, grantId));
     expect(grant?.providerTenant?.github).toMatchObject({ repositoryCount: refreshed ? 3 : 4, webhookHealth: "healthy" });
@@ -304,13 +269,47 @@ describeEmbeddedPostgres("GitHub connection event delivery", () => {
     }
 
     currentTime = new Date(currentTime.getTime() + 6_000);
-    await expect(service.pollOnce()).resolves.toMatchObject({ processed: 0, duplicate: 1, failed: 0 });
+    await expect(service.handleWebhook(webhook())).resolves.toBe("duplicate");
     [grant] = await db.select().from(connectionGrants).where(eq(connectionGrants.id, grantId));
     expect(grant?.providerTenant?.github?.repositoryCount).toBe(refreshed ? 3 : 4);
     const [receipt] = await db.select().from(connectionEventDeliveries).where(eq(
       connectionEventDeliveries.providerDeliveryId,
-      leasedEvent.id,
+      deliveryId,
     ));
     expect(receipt).toMatchObject({ status: "processed", attempts: 1 });
+  });
+
+  it("ignores deliveries for installations no grant is bound to", async () => {
+    const service = githubConnectionEventService(db);
+    const unbound = normalizeGitHubWebhook("delivery-unbound", "pull_request", {
+      action: "opened",
+      installation: { id: 999 },
+      pull_request: { number: 1, state: "open" },
+    }, new Date());
+    await expect(service.handleWebhook(unbound)).resolves.toBe("ignored");
+    const withoutInstallation = normalizeGitHubWebhook("delivery-none", "pull_request", { action: "opened" }, new Date());
+    await expect(service.handleWebhook(withoutInstallation)).resolves.toBe("ignored");
+    await expect(db.select().from(connectionEventDeliveries)).resolves.toHaveLength(0);
+  });
+});
+
+describe("normalizeGitHubWebhook", () => {
+  it("keeps only the bounded allowlist of installation and pull request fields", () => {
+    const event = normalizeGitHubWebhook("d-1", "installation", {
+      action: "deleted",
+      installation: { id: 5, account: { id: 8, login: "paperclipai", secret: "nope" }, repository_selection: "all" },
+      sender: { id: 1, login: "octocat" },
+      token: "ghs_nope",
+    }, new Date("2026-09-04T12:00:00.000Z"));
+    expect(event).toMatchObject({
+      id: "d-1",
+      provider: "github",
+      event: "installation",
+      action: "deleted",
+      installationId: "5",
+      createdAt: "2026-09-04T12:00:00.000Z",
+      payload: { accountId: "8", accountLogin: "paperclipai", repositorySelection: "all", senderLogin: "octocat" },
+    });
+    expect(JSON.stringify(event)).not.toMatch(/ghs_nope|secret/);
   });
 });

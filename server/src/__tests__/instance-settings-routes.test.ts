@@ -19,11 +19,6 @@ const mockHeartbeatService = vi.hoisted(() => ({
 }));
 const mockEnvironmentService = vi.hoisted(() => ({
   getById: vi.fn(),
-  findManagedSandboxEnvironment: vi.fn(),
-  update: vi.fn(),
-}));
-const mockCompanyService = vi.hoisted(() => ({
-  getById: vi.fn(),
   update: vi.fn(),
 }));
 const mockLogActivity = vi.hoisted(() => vi.fn());
@@ -31,7 +26,6 @@ const mockPublishActivity = vi.hoisted(() => vi.fn());
 
 function registerModuleMocks() {
   vi.doMock("../services/index.js", () => ({
-    companyService: () => mockCompanyService,
     heartbeatService: () => mockHeartbeatService,
     instanceSettingsService: () => mockInstanceSettingsService,
     logActivity: mockLogActivity,
@@ -55,12 +49,8 @@ function defaultTransactionImplementation(fn: (tx: unknown) => Promise<unknown>)
 }
 // Module-scoped (not rebuilt per createApp call) so a test can assert how
 // many times a request opened a transaction.
-// Rows the lifecycle read-back's plain `db.select().from(companies)` sees;
-// tests assign per case.
-let mockCompanyRows: Array<{ id: string; status: string }> = [];
 const mockDb = {
   transaction: vi.fn(defaultTransactionImplementation),
-  select: vi.fn(() => ({ from: () => Promise.resolve(mockCompanyRows) })),
 };
 
 describe("instance settings routes", () => {
@@ -105,8 +95,6 @@ describe("instance settings routes", () => {
     mockHeartbeatService.stopTaskDrain.mockReset();
     mockHeartbeatService.getTaskDrainStatus.mockReset();
     mockEnvironmentService.getById.mockReset();
-    mockEnvironmentService.findManagedSandboxEnvironment.mockReset();
-    mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue(null);
     mockEnvironmentService.update.mockReset();
     mockPublishActivity.mockReset();
     mockLogActivity.mockReset();
@@ -352,79 +340,10 @@ describe("instance settings routes", () => {
       .send({ defaultEnvironmentId: "11111111-1111-4111-8111-111111111111" });
 
     expect(patchRes.status).toBe(200);
-    expect(mockInstanceSettingsService.update).toHaveBeenCalledWith(
-      { defaultEnvironmentId: "11111111-1111-4111-8111-111111111111" },
-      { db: TX_SENTINEL },
-    );
+    expect(mockInstanceSettingsService.update).toHaveBeenCalledWith({
+      defaultEnvironmentId: "11111111-1111-4111-8111-111111111111",
+    });
     expect(mockLogActivity).toHaveBeenCalledTimes(1);
-  });
-
-  it("clears the managed-default stamp marker on an explicit tenant default write", async () => {
-    // A tenant write of defaultEnvironmentId reclassifies the default as
-    // tenant-chosen: the reconciliation stamp marker on the managed
-    // sandbox row must not survive, or a later managed-sandbox-only
-    // mode-off pass would mistake the tenant's choice for a stamp.
-    mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue({
-      id: "managed-env-1",
-      driver: "sandbox",
-      status: "active",
-      config: {},
-      envVars: {},
-      metadata: { managedByPaperclip: true, managedDefaultStamped: true },
-    });
-    const app = await createApp({
-      type: "board",
-      userId: "local-board",
-      source: "local_implicit",
-      isInstanceAdmin: true,
-    });
-
-    const patchRes = await request(app)
-      .patch("/api/instance/settings")
-      .send({ defaultEnvironmentId: "11111111-1111-4111-8111-111111111111" });
-
-    expect(patchRes.status).toBe(200);
-    expect(mockEnvironmentService.update).toHaveBeenCalledWith(
-      "managed-env-1",
-      { metadata: { managedByPaperclip: true } },
-      { db: TX_SENTINEL },
-    );
-    // Both writes commit in ONE transaction — each receives the SAME tx —
-    // so no partial failure can desync the stamp marker from the default
-    // (neither a stale stamp on a tenant choice, nor a reconciliation
-    // default that lost its marker and can never revert).
-    expect(mockInstanceSettingsService.update).toHaveBeenCalledWith(
-      { defaultEnvironmentId: "11111111-1111-4111-8111-111111111111" },
-      { db: TX_SENTINEL },
-    );
-  });
-
-  it("aborts the whole request (no committed settings) when the stamp-marker clear fails inside the transaction", async () => {
-    // The marker clear and the settings write share a transaction, so a
-    // failure in either rolls the whole thing back — a real DB would
-    // discard both; here the settings write is never even reached.
-    mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue({
-      id: "managed-env-1",
-      driver: "sandbox",
-      status: "active",
-      config: {},
-      envVars: {},
-      metadata: { managedByPaperclip: true, managedDefaultStamped: true },
-    });
-    mockEnvironmentService.update.mockRejectedValue(new Error("metadata write failed"));
-    const app = await createApp({
-      type: "board",
-      userId: "local-board",
-      source: "local_implicit",
-      isInstanceAdmin: true,
-    });
-
-    const patchRes = await request(app)
-      .patch("/api/instance/settings")
-      .send({ defaultEnvironmentId: "11111111-1111-4111-8111-111111111111" });
-
-    expect(patchRes.status).toBeGreaterThanOrEqual(500);
-    expect(mockInstanceSettingsService.update).not.toHaveBeenCalled();
   });
 
   it("rejects unknown defaultEnvironmentId values with 422", async () => {
@@ -667,99 +586,6 @@ describe("instance settings routes", () => {
 
     expect(res.status).toBe(403);
     expect(mockInstanceSettingsService.updateGeneral).not.toHaveBeenCalled();
-  });
-
-  describe("executionMode floor on cloud-managed instances", () => {
-    const adminActor = {
-      type: "board",
-      userId: "owner-1",
-      source: "cloud_tenant",
-      isInstanceAdmin: true,
-      memberships: [{ membershipRole: "member", status: "active" }],
-    };
-
-    beforeEach(() => {
-      process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN = "test-server-token";
-    });
-    afterEach(() => {
-      delete process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN;
-    });
-
-    it("rejects a write that changes executionMode", async () => {
-      mockInstanceSettingsService.getGeneral.mockResolvedValue({
-        censorUsernameInLogs: false,
-        feedbackDataSharingPreference: "prompt",
-        executionMode: "kubernetes",
-      });
-      const app = await createApp(adminActor);
-
-      const res = await request(app)
-        .patch("/api/instance/settings/general")
-        .send({ executionMode: "any" });
-
-      expect(res.status).toBe(403);
-      expect(res.body.details).toMatchObject({ code: "execution_mode_platform_managed" });
-      expect(mockInstanceSettingsService.updateGeneral).not.toHaveBeenCalled();
-    });
-
-    it("rejects pinning executionMode when the platform left it unrestricted", async () => {
-      const app = await createApp(adminActor);
-
-      const res = await request(app)
-        .patch("/api/instance/settings/general")
-        .send({ executionMode: "kubernetes" });
-
-      expect(res.status).toBe(403);
-      expect(mockInstanceSettingsService.updateGeneral).not.toHaveBeenCalled();
-    });
-
-    it("allows a same-value executionMode echo so full-object settings forms keep working", async () => {
-      mockInstanceSettingsService.getGeneral.mockResolvedValue({
-        censorUsernameInLogs: false,
-        feedbackDataSharingPreference: "prompt",
-        executionMode: "kubernetes",
-      });
-      const app = await createApp(adminActor);
-
-      const res = await request(app)
-        .patch("/api/instance/settings/general")
-        .send({ executionMode: "kubernetes", censorUsernameInLogs: true });
-
-      expect(res.status).toBe(200);
-      expect(mockInstanceSettingsService.updateGeneral).toHaveBeenCalledWith({
-        executionMode: "kubernetes",
-        censorUsernameInLogs: true,
-      });
-    });
-
-    it("allows general-settings writes that do not touch executionMode", async () => {
-      const app = await createApp(adminActor);
-
-      const res = await request(app)
-        .patch("/api/instance/settings/general")
-        .send({ censorUsernameInLogs: true });
-
-      expect(res.status).toBe(200);
-      expect(mockInstanceSettingsService.getGeneral).not.toHaveBeenCalled();
-      expect(mockInstanceSettingsService.updateGeneral).toHaveBeenCalledWith({ censorUsernameInLogs: true });
-    });
-
-    it("keeps executionMode writable on self-hosted instances", async () => {
-      delete process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN;
-      const app = await createApp({
-        type: "board",
-        userId: "admin-1",
-        source: "session",
-        isInstanceAdmin: true,
-      });
-
-      const res = await request(app)
-        .patch("/api/instance/settings/general")
-        .send({ executionMode: "kubernetes" });
-
-      expect(res.status).toBe(200);
-      expect(mockInstanceSettingsService.updateGeneral).toHaveBeenCalledWith({ executionMode: "kubernetes" });
-    });
   });
 
   describe("operator-hidden settings floor", () => {
@@ -1241,155 +1067,4 @@ describe("instance settings routes", () => {
     });
   });
 
-  describe("cloud lifecycle read-back and unarchive", () => {
-    const STACK_ID = "stack-lifecycle-routes";
-    const adminActor = {
-      type: "board",
-      userId: "paperclip-cloud",
-      source: "cloud_control",
-      isInstanceAdmin: true,
-    };
-    const memberActor = {
-      type: "board",
-      userId: "member-1",
-      source: "cloud_tenant",
-      isInstanceAdmin: false,
-      memberships: [{ membershipRole: "member", status: "active" }],
-    };
-    // The pinned primary company id the routes derive from the stack id.
-    let primaryId: string;
-
-    beforeEach(async () => {
-      process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN = "test-server-token";
-      process.env.PAPERCLIP_CLOUD_STACK_ID = STACK_ID;
-      const { cloudTenantPrimaryCompanyId } = await vi.importActual<
-        typeof import("../services/cloud-instance.js")
-      >("../services/cloud-instance.js");
-      primaryId = cloudTenantPrimaryCompanyId(STACK_ID);
-      mockCompanyRows = [];
-    });
-    afterEach(() => {
-      delete process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN;
-      delete process.env.PAPERCLIP_CLOUD_STACK_ID;
-    });
-
-    it("reports the primary company status and how many other companies are not archived", async () => {
-      mockCompanyRows = [
-        { id: primaryId, status: "archived" },
-        { id: "company-sibling-live", status: "active" },
-        { id: "company-sibling-paused", status: "paused" },
-        { id: "company-sibling-archived", status: "archived" },
-      ];
-      const app = await createApp(adminActor);
-
-      const res = await request(app).get("/api/instance/lifecycle");
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({
-        primaryCompanyId: primaryId,
-        primaryCompanyStatus: "archived",
-        // paused counts: any non-archived sibling keeps the stack alive.
-        otherUnarchivedCompanyCount: 2,
-      });
-    });
-
-    it("reports a missing primary company without failing", async () => {
-      mockCompanyRows = [{ id: "company-other", status: "active" }];
-      const app = await createApp(adminActor);
-
-      const res = await request(app).get("/api/instance/lifecycle");
-
-      expect(res.status).toBe(200);
-      expect(res.body.primaryCompanyStatus).toBe("missing");
-    });
-
-    it("hides the cross-company lifecycle summary from non-admin board members", async () => {
-      mockCompanyRows = [{ id: primaryId, status: "archived" }];
-      const app = await createApp(memberActor);
-
-      const res = await request(app).get("/api/instance/lifecycle");
-
-      expect(res.status).toBe(403);
-    });
-
-    it("answers 404 when the instance is not cloud-managed", async () => {
-      delete process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN;
-      delete process.env.PAPERCLIP_CLOUD_STACK_ID;
-      const readRes = await request(await createApp(adminActor)).get("/api/instance/lifecycle");
-      expect(readRes.status).toBe(404);
-
-      // The admin gate runs first, so prove the 404 with an admin actor.
-      const unarchiveRes = await request(await createApp(adminActor))
-        .post("/api/instance/lifecycle/unarchive-primary")
-        .send({});
-      expect(unarchiveRes.status).toBe(404);
-      expect(mockCompanyService.update).not.toHaveBeenCalled();
-    });
-
-    it("unarchives an archived primary company as a system actor", async () => {
-      mockCompanyService.getById.mockResolvedValue({ id: "", status: "archived" });
-      mockCompanyService.update.mockImplementation(async (id: string) => ({ id, status: "active" }));
-      const app = await createApp(adminActor);
-
-      const res = await request(app)
-        .post("/api/instance/lifecycle/unarchive-primary")
-        .send({});
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ status: "active", changed: true });
-      expect(mockCompanyService.update).toHaveBeenCalledWith(
-        primaryId,
-        { status: "active" },
-        { actorType: "system", actorId: "paperclip-cloud", agentId: null, runId: null },
-      );
-    });
-
-    it("attributes a human admin's unarchive to that admin, not to Cloud", async () => {
-      mockCompanyService.getById.mockResolvedValue({ id: "", status: "archived" });
-      mockCompanyService.update.mockImplementation(async (id: string) => ({ id, status: "active" }));
-      const humanAdmin = {
-        type: "board",
-        userId: "human-admin",
-        source: "session",
-        isInstanceAdmin: true,
-        memberships: [{ membershipRole: "member", status: "active" }],
-      };
-      const app = await createApp(humanAdmin);
-
-      const res = await request(app)
-        .post("/api/instance/lifecycle/unarchive-primary")
-        .send({});
-
-      expect(res.status).toBe(200);
-      expect(mockCompanyService.update).toHaveBeenCalledWith(
-        primaryId,
-        { status: "active" },
-        expect.objectContaining({ actorType: "user", actorId: "human-admin" }),
-      );
-    });
-
-    it("is idempotent: an unarchived primary company reports changed:false", async () => {
-      mockCompanyService.getById.mockResolvedValue({ id: "", status: "active" });
-      const app = await createApp(adminActor);
-
-      const res = await request(app)
-        .post("/api/instance/lifecycle/unarchive-primary")
-        .send({});
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ status: "active", changed: false });
-      expect(mockCompanyService.update).not.toHaveBeenCalled();
-    });
-
-    it("requires instance admin rights to unarchive", async () => {
-      const app = await createApp(memberActor);
-
-      const res = await request(app)
-        .post("/api/instance/lifecycle/unarchive-primary")
-        .send({});
-
-      expect(res.status).toBe(403);
-      expect(mockCompanyService.update).not.toHaveBeenCalled();
-    });
-  });
 });

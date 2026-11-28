@@ -110,7 +110,7 @@ describeEmbeddedPostgres("issue watchdog routes", () => {
         type: "board",
         userId: "cloud-user-1",
         memberships: [{ membershipRole: "owner", status: "active" }],
-        source: "cloud_tenant",
+        source: "session",
         isInstanceAdmin: false,
       };
       next();

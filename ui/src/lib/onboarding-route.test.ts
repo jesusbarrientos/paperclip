@@ -42,18 +42,6 @@ describe("resolveRouteOnboardingOptions", () => {
     ).toBeNull();
   });
 
-  it("never resolves into the create wizard on a managed stack", () => {
-    expect(
-      resolveRouteOnboardingOptions({ pathname: "/onboarding", organization: null, cloudManaged: true }),
-    ).toBeNull();
-    expect(
-      resolveRouteOnboardingOptions({
-        pathname: "/onboarding",
-        organization: { id: "org-1" },
-        cloudManaged: true,
-      }),
-    ).toEqual({ initialStep: ONBOARDING_AGENT_STEP, companyId: "org-1" });
-  });
 });
 
 describe("isOnboardingWizardActive", () => {

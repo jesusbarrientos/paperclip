@@ -7,7 +7,7 @@ import { queryKeys } from "@/lib/queryKeys";
  * Settings surfaces hidden by the hosting operator, from the app-wide health
  * query cache (keys from the shared settings-visibility registry, e.g.
  * "instance.plugins" or "instance.experimental.enableSmokeLab").
- * CloudAccessGate owns the fetch; this observer never issues its own request.
+ * AccessGate owns the fetch; this observer never issues its own request.
  *
  * `loaded` is false until the health response is in the cache — gates should
  * render nothing rather than flash a surface that may turn out to be hidden.

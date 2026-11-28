@@ -1,5 +1,3 @@
-import { cloudWarmStandbyMiddleware } from "./middleware/cloud-warm-standby.js";
-import type { CloudWarmStandby } from "./services/cloud-warm-standby.js";
 import { browserUseRoutes } from "./routes/browser-use.js";
 import { browserUseService } from "./services/browser-use.js";
 import { slackToolRoutes } from "./routes/slack-tools.js";
@@ -48,9 +46,6 @@ import {
 } from "./services/company-import-transfers.js";
 import { companyTransferRunService } from "./services/company-transfer-runs.js";
 import { healthRoutes } from "./routes/health.js";
-import { cloudRuntimeIdentityMiddleware } from "./middleware/cloud-runtime-identity.js";
-import { cloudControlMiddleware } from "./middleware/cloud-control.js";
-import { cloudRoutes } from "./routes/cloud.js";
 import { companyRoutes } from "./routes/companies.js";
 import { organizationRoutes } from "./routes/organization.js";
 import { companySkillRoutes } from "./routes/company-skills.js";
@@ -84,7 +79,8 @@ import { pipelineRoutes } from "./routes/pipelines.js";
 import { environmentRoutes } from "./routes/environments.js";
 import { executionWorkspaceRoutes } from "./routes/execution-workspaces.js";
 import { goalRoutes } from "./routes/goals.js";
-import { onboardingSeedRoutes } from "./routes/onboarding-seed.js";
+import { githubAppRoutes } from "./routes/github-app.js";
+import { githubConnectionEventService } from "./services/github-connection-events.js";
 import { boardChatRoutes } from "./routes/board-chat.js";
 import { approvalRoutes } from "./routes/approvals.js";
 import { secretRoutes } from "./routes/secrets.js";
@@ -376,101 +372,9 @@ export function createChatReconciliationCoordinator(input: {
   };
 }
 
-export function createManagedBundledPluginWorkerRecovery(input: {
-  managedBundledPluginKeys: readonly string[];
-  workerManager: Pick<
-    PluginWorkerManager,
-    "getWorker" | "isRunning" | "stopWorker"
-  >;
-  getLoader: () => Pick<PluginLoader, "loadSingle"> | null;
-}): (plugin: { id: string; pluginKey: string }) => Promise<boolean> {
-  const recoverablePluginKeys = new Set(input.managedBundledPluginKeys);
-  const inFlightStarts = new Map<string, Promise<boolean>>();
-
-  // A failed attempt can leave behind the dead handle it registered (e.g. the
-  // worker process died during initialize, which kills the process without
-  // scheduling a restart). No pre-existing handle survives to a recovery
-  // attempt — recovery only starts when getWorker() was empty — so discarding
-  // the dead handle lets a later capability request retry instead of being
-  // blocked by the handle-presence gate until the process restarts. Handles
-  // in starting/running/backoff states belong to the worker manager's own
-  // lifecycle and are left alone.
-  const discardDeadRecoveryHandle = async (plugin: {
-    id: string;
-    pluginKey: string;
-  }) => {
-    const handle = input.workerManager.getWorker(plugin.id);
-    if (!handle || (handle.status !== "crashed" && handle.status !== "stopped"))
-      return;
-    try {
-      await input.workerManager.stopWorker(plugin.id);
-    } catch (err) {
-      logger.warn(
-        {
-          pluginId: plugin.id,
-          pluginKey: plugin.pluginKey,
-          err: err instanceof Error ? err.message : String(err),
-        },
-        "failed to discard dead plugin worker handle after recovery failure",
-      );
-    }
-  };
-
-  return async (plugin) => {
-    if (!recoverablePluginKeys.has(plugin.pluginKey)) return false;
-
-    const inFlight = inFlightStarts.get(plugin.id);
-    if (inFlight) return inFlight;
-
-    const startPromise = (async () => {
-      if (input.workerManager.getWorker(plugin.id)) {
-        return input.workerManager.isRunning(plugin.id);
-      }
-
-      const loader = input.getLoader();
-      if (!loader) return false;
-
-      try {
-        const result = await loader.loadSingle(plugin.id, {
-          markErrorOnFailure: false,
-        });
-        if (
-          result.success === true ||
-          input.workerManager.isRunning(plugin.id)
-        ) {
-          return true;
-        }
-        await discardDeadRecoveryHandle(plugin);
-        return false;
-      } catch (err) {
-        logger.warn(
-          {
-            pluginId: plugin.id,
-            pluginKey: plugin.pluginKey,
-            err: err instanceof Error ? err.message : String(err),
-          },
-          "managed bundled plugin lazy worker recovery failed",
-        );
-        await discardDeadRecoveryHandle(plugin);
-        throw err;
-      }
-    })();
-
-    inFlightStarts.set(plugin.id, startPromise);
-    try {
-      return await startPromise;
-    } finally {
-      if (inFlightStarts.get(plugin.id) === startPromise) {
-        inFlightStarts.delete(plugin.id);
-      }
-    }
-  };
-}
-
 export async function createApp(
   db: Db,
   opts: {
-    cloudWarmStandby?: CloudWarmStandby;
     uiMode: UiMode;
     serverPort: number;
     storageService: StorageService;
@@ -501,13 +405,6 @@ export async function createApp(
     resolveSession?: (
       req: ExpressRequest,
     ) => Promise<BetterAuthSessionResult | null>;
-    /**
-     * `plugins.autoInstall` from the managed config (PAPERCLIP_MANAGED_CONFIG).
-     * `null`/absent ⇒ self-hosted: only the built-in kubernetes bundle is
-     * ensured, exactly as before. A managed list is resolved against the
-     * bundled catalog fail-to-start (see services/bundled-plugins.ts).
-     */
-    managedPluginAutoInstall?: readonly string[] | null;
     /** Test override for the bundled plugin catalog root. */
     bundledPluginCatalogRoot?: string;
   },
@@ -515,13 +412,11 @@ export async function createApp(
   const app = express();
   const staticUi = express.Router();
   app.locals.paperclipDb = db;
-  const isWarmStandby = opts.cloudWarmStandby ?? (() => false);
   const health = healthRoutes(db, {
     deploymentMode: opts.deploymentMode,
     deploymentExposure: opts.deploymentExposure,
     authReady: opts.authReady,
     databaseBackupHealth: opts.databaseBackupHealth,
-    isWarmStandby,
   });
   const captureRawBody = (
     req: express.Request,
@@ -580,10 +475,6 @@ export async function createApp(
   const publicMcpOAuth = mcpConfig ? createPublicMcpOAuth(db, mcpConfig) : null;
   const publicMcpIngress = Router();
 
-  app.use(cloudRuntimeIdentityMiddleware(db));
-  // A signed claim above commits identity before any normal request can seed
-  // company data. Unclaimed probes bypass session resolution as well as SQL.
-  app.use(cloudWarmStandbyMiddleware(isWarmStandby, health, staticUi));
   app.use(publicMcpIngress);
   // Connection-intent tools carry their own short-lived, run-bound bearer and
   // must be reachable by remote adapters that intentionally do not receive an
@@ -595,10 +486,6 @@ export async function createApp(
       resolveSession: opts.resolveSession,
     }),
   );
-  // After the actor middleware on purpose: a valid Cloud control assertion
-  // REPLACES whatever actor the request otherwise resolved to, and only on
-  // the one endpoint it authorizes (see the middleware for the contract).
-  app.use(cloudControlMiddleware());
   app.use("/api/auth", authRoutes(db));
   if (opts.betterAuthHandler) {
     app.all("/api/auth/{*authPath}", opts.betterAuthHandler);
@@ -623,7 +510,6 @@ export async function createApp(
   // mutation guard. The Chat SDK adapter verifies the provider signature
   // before Paperclip persists or acts on any event.
   const emailChannels = emailChannelService(db, {
-    isBackgroundWorkEnabled: () => !isWarmStandby(),
     heartbeat: connectionIntentHeartbeat,
     storage: opts.storageService,
     publicBaseUrl: opts.chatWebhookPublicBaseUrl ?? opts.authPublicBaseUrl,
@@ -638,36 +524,29 @@ export async function createApp(
     const redirect = await chatChannels.completeGitHubRegistration(String(req.query.state ?? ""), String(req.query.code ?? ""));
     res.redirect(303, redirect);
   });
-  const managedAutoInstallKeys = opts.managedPluginAutoInstall ?? null;
+  // Instance-owned GitHub App: the manifest return is validated by single-use
+  // state and the webhook by its HMAC signature, so both bypass session auth.
+  app.use(
+    "/api",
+    githubAppRoutes(db, {
+      githubEvents: githubConnectionEventService(db, {
+        wakeup: connectionIntentHeartbeat.wakeup,
+      }),
+    }),
+  );
   const bundledCatalogRoot =
     opts.bundledPluginCatalogRoot ?? resolveBundledCatalogRoot(process.env);
   const distributionPlugins = readDistributionPluginCatalog(bundledCatalogRoot, BUNDLED_PLUGIN_CATALOG);
   const bundledPluginInstalls = resolveBundledPluginInstalls(
-    managedAutoInstallKeys ?? SELF_HOSTED_AUTO_INSTALL_KEYS,
+    SELF_HOSTED_AUTO_INSTALL_KEYS,
     {
       catalogRoot: bundledCatalogRoot,
       env: process.env,
-      enforceCatalogRoot: managedAutoInstallKeys !== null,
+      enforceCatalogRoot: false,
       distributionPlugins,
     },
   );
-  const managedBundledPluginKeys =
-    managedAutoInstallKeys !== null
-      ? bundledPluginInstalls.map((install) => install.pluginKey)
-      : [];
   let runtimePluginLoader: Pick<PluginLoader, "loadSingle"> | null = null;
-  // A sibling process can install a managed bundled plugin while this process
-  // skips the mid-install row, then finish the row after this process's
-  // loadAll() pass. The capabilities route may recover only those managed
-  // bundles by starting their ready-but-unstarted worker lazily.
-  const recoverManagedBundledPluginWorker =
-    managedAutoInstallKeys !== null
-      ? createManagedBundledPluginWorkerRecovery({
-          managedBundledPluginKeys,
-          workerManager,
-          getLoader: () => runtimePluginLoader,
-        })
-      : undefined;
 
   // Mount API routes
   const api = Router();
@@ -676,7 +555,6 @@ export async function createApp(
   api.use(boardMutationGuard());
   api.use("/health", health);
   api.use(openApiRoutes());
-  api.use("/cloud", cloudRoutes());
   api.use("/organization", companyRoutes(db, opts.storageService));
   api.use(organizationRoutes(db));
   api.use(llmRoutes(db));
@@ -784,18 +662,11 @@ export async function createApp(
   api.use(
     environmentRoutes(db, {
       pluginWorkerManager: workerManager,
-      recoverMissingPluginWorker: recoverManagedBundledPluginWorker
-        ? {
-            pluginKeys: managedBundledPluginKeys,
-            startWorker: recoverManagedBundledPluginWorker,
-          }
-        : undefined,
     }),
   );
   api.use(executionWorkspaceRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(emailRoutes(db, emailChannels));
   api.use(goalRoutes(db));
-  api.use(onboardingSeedRoutes(db));
   api.use(boardChatRoutes(db, { deploymentMode: opts.deploymentMode }));
   api.use(approvalRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(secretRoutes(db));
@@ -836,7 +707,6 @@ export async function createApp(
   const jobStore = pluginJobStore(db);
   const lifecycle = pluginLifecycleManager(db, { workerManager });
   const scheduler = createPluginJobScheduler({
-    isBackgroundWorkEnabled: () => !isWarmStandby(),
     db,
     jobStore,
     workerManager,
@@ -913,7 +783,7 @@ export async function createApp(
     {
       localPluginDir: opts.localPluginDir ?? DEFAULT_LOCAL_PLUGIN_DIR,
       migrationDb: opts.pluginMigrationDb,
-      assertPackageActivation: distributionPluginActivationGuard(bundledCatalogRoot, distributionPlugins, managedAutoInstallKeys),
+      assertPackageActivation: distributionPluginActivationGuard(bundledCatalogRoot, distributionPlugins),
     },
     {
       workerManager,
@@ -989,9 +859,7 @@ export async function createApp(
   let publicMcpEvents: PublicMcpEvents | null = null;
   if (publicMcpOAuth) {
     const dispatch = createMcpApiDispatch(api);
-    publicMcpEvents = createPublicMcpEvents(db, publicMcpOAuth, dispatch, {
-      isBackgroundWorkEnabled: () => !isWarmStandby(),
-    });
+    publicMcpEvents = createPublicMcpEvents(db, publicMcpOAuth, dispatch);
     publicMcpEvents.start();
     publicMcpIngress.use(publicMcpIngressRoutes(publicMcpOAuth, createPublicMcpExecutor(db, publicMcpOAuth, dispatch), publicMcpEvents));
     api.use(publicMcpManagementRoutes(publicMcpOAuth));
@@ -1176,7 +1044,7 @@ export async function createApp(
     }
   };
   const flushPendingFeedbackExports = async () => {
-    if (feedbackExportShuttingDown || isWarmStandby()) return;
+    if (feedbackExportShuttingDown) return;
     try {
       await opts.feedbackExportService?.flushPendingFeedbackTraces();
     } catch (err) {
@@ -1225,25 +1093,24 @@ export async function createApp(
   });
   const unsubscribeChatPublicationSignals = subscribeLiveEvents(
     (event) => {
-      if (!isWarmStandby() && isChatPublicationCommitSignal(event))
+      if (isChatPublicationCommitSignal(event))
         chatReconciliation.notifyPublications();
     },
   );
   let chatPublicationTimer: ReturnType<typeof setInterval> | null = setInterval(
     () => {
-      if (!isWarmStandby()) chatReconciliation.reconcile();
+      chatReconciliation.reconcile();
     },
     CHAT_PUBLICATION_FLUSH_INTERVAL_MS,
   );
   chatPublicationTimer.unref?.();
-  if (!isWarmStandby()) chatReconciliation.reconcile();
+  chatReconciliation.reconcile();
   // Abandoned chunked-import spool sweep: hourly (plus once at startup),
   // deleting spool dirs whose transfer saw no activity for 24h and cancelling
   // their still-open ledger runs. Same setInterval + unref + shutdown-clear
   // shape as the feedback export flush above.
   const importTransferSpoolRoot = resolveDefaultImportTransferSpoolRoot();
   const sweepImportTransferSpools = () => {
-    if (isWarmStandby()) return;
     sweepAbandonedImportTransferSpools(db, importTransferSpoolRoot)
       .then((result) => {
         if (result.swept > 0) {
@@ -1258,11 +1125,10 @@ export async function createApp(
       });
   };
   const browserUseTimer = setInterval(() => {
-    if (isWarmStandby()) return;
     void browserUse.sweep().catch(() => logger.warn("Browser Use reconciliation failed; retrying."));
   }, 3000);
   browserUseTimer.unref?.();
-  if (!isWarmStandby()) void browserUse.sweep().catch(() => logger.warn("Browser Use startup reconciliation failed; retrying."));
+  void browserUse.sweep().catch(() => logger.warn("Browser Use startup reconciliation failed; retrying."));
   let importTransferSweepTimer: ReturnType<typeof setInterval> | null =
     setInterval(
       sweepImportTransferSpools,
@@ -1311,14 +1177,10 @@ export async function createApp(
   // installed bundle only records the `ready` status and does not spawn a
   // worker (see activateReadyPlugin in services/plugin-lifecycle.ts).
   //
-  // Managed instances (`plugins.autoInstall` from PAPERCLIP_MANAGED_CONFIG)
-  // drive the key list from the control plane; self-hosted instances keep
-  // the pre-existing behavior of ensuring only the kubernetes bundle.
+  // Only the kubernetes bundle is ensured.
   //
   // Resolution is deliberately synchronous and NOT fail-safe: an
-  // unknown key or a path escaping the bundled catalog root throws out of
-  // createApp so a managed instance refuses to start (positive allowlist,
-  // fail closed).
+  // unknown key throws out of createApp so the server refuses to start.
   // SAFETY: installation is fully fail-safe. Any failure
   // (missing bundle, install error, load error) is caught, logged, and
   // swallowed per plugin so the server ALWAYS finishes booting. A degraded
@@ -1333,11 +1195,10 @@ export async function createApp(
   const bundledPluginsStartup = ensureBundledPlugins(
     bundledPluginInstalls,
     { registry: pluginRegistry, loader, lifecycle, logger },
-    // Managed mode reinstalls soft-uninstalled bundles (the control plane
-    // owns provisioning); self-hosted leaves an operator's uninstall alone.
-    // Disabled plugins never start automatically. Added distribution permissions
-    // still enter upgrade_pending so enabling them requires an operator decision.
-    { reinstallUninstalled: managedAutoInstallKeys !== null },
+    // An operator's uninstall is left alone. Disabled plugins never start
+    // automatically. Added distribution permissions still enter
+    // upgrade_pending so enabling them requires an operator decision.
+    { reinstallUninstalled: false },
   )
     .then(() => loader.loadAll())
     .then((result) => {

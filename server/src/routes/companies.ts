@@ -65,7 +65,6 @@ import {
   logActivity,
   workTimelineService,
 } from "../services/index.js";
-import { isCloudManagedInstance } from "../services/cloud-instance.js";
 import { getHiddenSettings } from "../services/settings-visibility.js";
 import type { StorageService } from "../storage/types.js";
 import { assertBoard, assertOrgAccess, assertInstanceAdmin, getActorInfo, hasOrgAccess } from "./authz.js";
@@ -77,7 +76,7 @@ import { COMPANY_IMPORT_ROUTE_PATH } from "./company-import-paths.js";
 //   • the raw compressed zip, either as multipart/form-data (a `package` file
 //     field plus a JSON `meta` field) or a bare application/zip body. The zip
 //     is a third of the inline size and already gzip-friendly, so it survives
-//     the browser → edge → harness-proxy → tenant chain that truncated the
+//     the browser → proxy chain that truncated the
 //     inflated inline JSON on large companies.
 // The zip is unzipped server-side into the exact `{ rootPath, files }` bundle
 // the inline source carries, then fed through the unchanged preview/import
@@ -258,16 +257,9 @@ async function readImportZipArchive(zipBytes: Buffer) {
   return archive;
 }
 
-/**
- * Async job opt-in. Cloud tenants set the `x-paperclip-cloud-async-import`
- * header server-side (they are not a browser, so it is never stripped). Board
- * browsers cannot use that header — the Cloud harness proxy strips every
- * inbound `x-paperclip-cloud-*` header as anti-spoofing — so they opt in with
- * the proxy-safe `?async=1` query parameter instead. Either signal enters the
- * async path.
- */
+/** Async job opt-in: callers send the `?async=1` query parameter. */
 function wantsAsyncImport(req: Request) {
-  return req.query.async === "1" || req.header("x-paperclip-cloud-async-import") === "1";
+  return req.query.async === "1";
 }
 
 export interface CompanyRoutesOptions {
@@ -476,25 +468,16 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
   /**
    * Floor for the whole company-import surface: single-shot upload, preview,
    * job polling, chunked transfers, and the per-company agent-safe import
-   * routes. Two independent signals close it, both checked up front — before
-   * auth or body work, the same way the company-creation floor does:
+   * routes. It closes when the operator hides the Import page
+   * (`company.import` in `PAPERCLIP_HIDDEN_SETTINGS` →
+   * `settings_operator_managed`): hiding the page also disables its API, so the
+   * hide is real rather than cosmetic. It is checked up front, before auth or
+   * body work.
    *
-   * - a cloud-managed instance (`cloud_managed`): the hosting platform
-   *   provisions the company, so materializing imported companies on a
-   *   managed instance is disabled unconditionally;
-   * - the operator hiding the Import page (`company.import` in
-   *   `PAPERCLIP_HIDDEN_SETTINGS` → `settings_operator_managed`): hiding the
-   *   page also disables its API, so the hide is real rather than cosmetic.
-   *
-   * Export routes stay open either way — they are the tenant's
-   * data-portability escape hatch.
+   * Export routes stay open either way — they are the data-portability
+   * escape hatch.
    */
   const importFloor = (_req: Request, _res: Response, next: NextFunction) => {
-    if (isCloudManagedInstance()) {
-      throw forbidden("Company import is disabled on cloud-managed instances", {
-        code: "cloud_managed",
-      });
-    }
     if (hidesCompanyPage(getHiddenSettings(), "company.import")) {
       throw forbidden("Company import is hidden by the hosting operator", {
         code: SETTINGS_OPERATOR_MANAGED_ERROR_CODE,
@@ -516,10 +499,9 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
   });
 
   router.get("/import/jobs/:jobId", async (req, res) => {
-    // Board sessions and trusted Cloud tenants both poll here. A job is
-    // readable only by the actor key that created it; every other caller —
-    // like every unknown or expired id — gets the same 404, so job ids
-    // cannot be probed across users or tenants. Jobs live in memory only
+    // A job is readable only by the actor key that created it; every other
+    // caller — like every unknown or expired id — gets the same 404, so job
+    // ids cannot be probed across users. Jobs live in memory only
     // (see the async block below), so a restart also surfaces as this 404.
     assertBoard(req);
     cleanupTerminalImportJobs(importJobs, importJobTerminalRetentionMs);
@@ -579,19 +561,15 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
       }
     };
     if (wantsAsyncImport(req)) {
-      // Async job path. Two kinds of callers opt in:
-      //  - trusted Cloud tenants (original behavior, kept byte-identical),
-      //    keyed by their tenant identity headers;
-      //  - any other board session, keyed by its user id, so long imports
-      //    survive proxies cutting the connection while the server finishes.
+      // Async job path: a board session, keyed by its user id, so long imports
+      // survive proxies cutting the connection while the server finishes.
       // Jobs are held in memory only and are lost on restart — existing
       // semantics; the status route above 404s unknown ids, so a client
       // that can no longer see its job treats it as gone and resubmits.
       cleanupTerminalImportJobs(importJobs, importJobTerminalRetentionMs);
-      const isCloudTenant = req.actor.source === "cloud_tenant";
       const actorKey = importJobActorKey(req);
       const signature = importRequestSignature(rawImportBody);
-      if (!isCloudTenant) {
+      {
         // One live import per board actor: while a job for this key is still
         // running, a resubmit of the *same* import gets 409 carrying the
         // running job's id and status URL so the client adopts it instead of
@@ -613,11 +591,7 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
           return;
         }
       }
-      const job = createImportJob(
-        actorKey,
-        isCloudTenant ? "cloud_tenant" : "board",
-        signature,
-      );
+      const job = createImportJob(actorKey, signature);
       importJobs.set(job.id, job);
       res.status(202).json(importJobAcceptedResponse(job));
       setImmediate(() => {
@@ -1113,11 +1087,6 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
 
   router.post("/", (req, _res, next) => {
     assertBoard(req);
-    if (isCloudManagedInstance()) {
-      throw forbidden("Company creation is managed by Paperclip Cloud", {
-        code: "cloud_managed",
-      });
-    }
     next();
   }, validate(createCompanySchema), async (req, res) => {
     assertBoard(req);
@@ -1264,8 +1233,6 @@ type CompanyImportResult = {
   warnings: unknown[];
 };
 
-type ImportJobActorKind = "cloud_tenant" | "board";
-
 /**
  * In-memory only: import jobs do not survive a server restart, and terminal
  * jobs are dropped after `importJobTerminalRetentionMs`. Both cases surface
@@ -1275,7 +1242,6 @@ interface ImportJobRecord {
   id: string;
   /** Identity that created the job; the only key allowed to read it. */
   actorKey: string;
-  actorKind: ImportJobActorKind;
   /**
    * Fingerprint of the import request body. A resubmit is adopted (409 →
    * watch the running job) only when it carries the same signature, so a
@@ -1294,9 +1260,8 @@ interface ImportJobRecord {
     companyAction: unknown;
   };
   /**
-   * Full import result, retained for board-created jobs only so the import
-   * page can run the same success path as the synchronous response. Cloud
-   * tenant job responses keep their original summary-only shape.
+   * Full import result, retained so the import page can run the same success
+   * path as the synchronous response.
    */
   fullResult?: CompanyPortabilityImportResult;
 }
@@ -1309,38 +1274,16 @@ interface ImportedCompanyActivityContext {
   include: unknown;
 }
 
-function cloudTenantRequestKey(req: Request) {
-  return [
-    req.actor.userId ?? "",
-    req.header("x-paperclip-cloud-stack-id")?.trim() ?? "",
-    req.header("x-paperclip-cloud-paperclip-company-id")?.trim() ?? "",
-  ].join(":");
-}
-
-/**
- * Identity a job is created under and authorized against. Cloud tenant
- * callers keep their header-derived tenant key; every other board session is
- * keyed by its user id. The distinct prefixes keep the two namespaces
- * disjoint, so crafted tenant headers can never collide with a board key.
- */
+/** Identity a job is created under and authorized against: the board user id. */
 function importJobActorKey(req: Request) {
-  if (req.actor.source === "cloud_tenant") {
-    return `cloud-tenant:${cloudTenantRequestKey(req)}`;
-  }
   return `board:${req.actor.userId ?? "local-board"}`;
 }
 
-function createImportJob(
-  actorKey: string,
-  actorKind: ImportJobActorKind,
-  signature?: string,
-): ImportJobRecord {
+function createImportJob(actorKey: string, signature?: string): ImportJobRecord {
   const now = new Date().toISOString();
   return {
-    // Cloud tenant job ids keep their original prefix; board jobs get their own.
-    id: `${actorKind === "cloud_tenant" ? "tenant-import" : "import"}-${randomUUID()}`,
+    id: `import-${randomUUID()}`,
     actorKey,
-    actorKind,
     signature,
     status: "running",
     createdAt: now,
@@ -1382,9 +1325,7 @@ async function runImportJob(
       warningCount: result.warnings.length,
       companyAction: result.company.action,
     };
-    if (job.actorKind === "board") {
-      job.fullResult = result;
-    }
+    job.fullResult = result;
   } catch (error) {
     const now = new Date().toISOString();
     job.status = "failed";
@@ -1479,8 +1420,7 @@ function importJobResponse(job: ImportJobRecord) {
       ...(job.completedAt ? { completedAt: job.completedAt } : {}),
       ...(job.error ? { error: job.error } : {}),
       ...(job.result ? { result: job.result } : {}),
-      // Board jobs additionally carry the full import result (parity with
-      // the synchronous response); cloud tenant jobs never set it.
+      // Jobs carry the full import result (parity with the synchronous response).
       ...(job.fullResult ? { importResult: job.fullResult } : {}),
     },
     ...(isTerminal ? {} : { retryAfterMs: 1000 }),

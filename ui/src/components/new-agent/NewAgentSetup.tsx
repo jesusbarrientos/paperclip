@@ -10,7 +10,6 @@ import {
   setupProviderKeys,
 } from "@/lib/agent-setup-fields";
 import { testAgentSetup } from "@/lib/test-agent-setup";
-import { useCloudInstance } from "@/hooks/useCloudInstance";
 import { isNewAgentAdapterAllowed } from "@/lib/new-agent-adapters";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,10 +35,8 @@ import { getAdapterDisplay } from "@/adapters/adapter-display-registry";
 import {
   resolveAdapterTestEnvironmentId,
   resolveLocalDefaultEnvironmentId,
-  resolveManagedSandboxEnvironmentId,
 } from "@/lib/adapter-test-environment";
-import { resolveForcedKubernetesEnvironment } from "@/lib/forced-kubernetes-environment";
-import { environmentDisplayLabel } from "@/lib/managed-sandbox-environment";
+import { environmentDisplayLabel } from "@/lib/environment-display";
 import { buildNewAgentRuntimeConfig } from "@/lib/new-agent-runtime-config";
 import {
   PROVIDER_ENV_KEYS,
@@ -197,10 +194,6 @@ function Setup({
     queryKey: queryKeys.instance.experimentalSettings,
     queryFn: instanceSettingsApi.getExperimental,
   });
-  const general = useQuery({
-    queryKey: queryKeys.instance.generalSettings,
-    queryFn: instanceSettingsApi.getGeneral,
-  });
   const caps = useQuery({
     queryKey: queryKeys.environments.capabilities(),
     queryFn: () => environmentsApi.capabilities(),
@@ -222,35 +215,11 @@ function Setup({
     enabled: hasCredentialField && adapterType !== "cursor_cloud",
     retry: false,
   });
-  const forced = resolveForcedKubernetesEnvironment(
-    general.data?.executionMode,
-    envs.data ?? [],
-  );
-  const managedOnly = experimental.data?.enableManagedSandboxOnly === true;
-  let environmentId: string | null = null;
-  let environmentError: string | null = null;
-  try {
-    environmentId = forced.forced
-      ? (forced.kubernetesEnvironment?.id ?? null)
-      : resolveAdapterTestEnvironmentId({
-          agentDefaultEnvironmentId: environmentOverride || null,
-          instanceDefaultEnvironmentId:
-            settings.data?.defaultEnvironmentId ?? null,
-          localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(
-            envs.data ?? [],
-          ),
-          managedSandboxOnly: managedOnly,
-          managedSandboxEnvironmentId: resolveManagedSandboxEnvironmentId(
-            envs.data ?? [],
-          ),
-          visibleEnvironmentIds: (envs.data ?? []).map((env) => env.id),
-        });
-  } catch (cause) {
-    environmentError =
-      cause instanceof Error
-        ? cause.message
-        : "Could not resolve the environment.";
-  }
+  const environmentId = resolveAdapterTestEnvironmentId({
+    agentDefaultEnvironmentId: environmentOverride || null,
+    instanceDefaultEnvironmentId: settings.data?.defaultEnvironmentId ?? null,
+    localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(envs.data ?? []),
+  });
   const environment = envs.data?.find((env) => env.id === environmentId);
   const sandboxProvider =
     typeof environment?.config?.provider === "string"
@@ -286,10 +255,8 @@ function Setup({
             : null));
   const usingKimiApi =
     adapterType === "kimi_local" && Boolean(apiKey.trim() || selectedBinding);
-  const cloud = Boolean(useCloudInstance());
   const available =
     isNewAgentAdapterAllowed(adapterType, {
-      cloud,
       nativeRunnerEnabled: experimental.data?.enableNativeRunner === true,
     }) &&
     adapters.data?.some(
@@ -301,20 +268,16 @@ function Setup({
     );
   const ready = Boolean(
     available &&
-    !environmentError &&
     !envs.isPending &&
     !settings.isPending &&
     !experimental.isPending &&
-    !general.isPending &&
     !agents.isPending &&
     !caps.isPending &&
     !envs.error &&
     !settings.error &&
     !experimental.error &&
-    !general.error &&
     !agents.error &&
-    !caps.error &&
-    (!(managedOnly || forced.forced) || environmentId),
+    !caps.error,
   );
   const busy = testState === "running" || saving;
 
@@ -496,9 +459,7 @@ function Setup({
         ...(leader ? { reportsTo: leader.id } : {}),
         adapterType,
         adapterConfig: config,
-        defaultEnvironmentId:
-          environmentOverride ||
-          (forced.forced || managedOnly ? environmentId : null),
+        defaultEnvironmentId: environmentOverride || null,
         runtimeConfig: { ...buildNewAgentRuntimeConfig({ heartbeatEnabled: false }), ...(aiBinding ? { aiConnection: aiBinding } : {}) },
         budgetMonthlyCents: 0,
         ...(connection?.storedSessionId
@@ -613,7 +574,6 @@ function Setup({
     envs.error ??
     settings.error ??
     experimental.error ??
-    general.error ??
     agents.error ??
     caps.error;
   return (
@@ -639,11 +599,6 @@ function Setup({
             </div>
           </div>
         </header>
-        {environmentError && !envs.isPending && (
-          <p role="alert" className="text-sm text-destructive">
-            {environmentError}
-          </p>
-        )}
         {setupError && (
           <p role="alert" className="text-sm text-destructive">
             {setupError.message}
@@ -654,14 +609,6 @@ function Setup({
             This adapter is unavailable. Choose an enabled adapter.
           </p>
         )}
-        {(managedOnly || forced.forced) &&
-          !envs.isPending &&
-          !environmentId && (
-            <p role="alert" className="text-sm text-destructive">
-              No managed environment is available. Configure an environment
-              before continuing.
-            </p>
-          )}
         <div className="flex flex-col gap-8 md:flex-row">
           <nav aria-label="Agent setup steps" className="shrink-0 md:w-44">
             <ol className="flex flex-wrap gap-2 md:flex-col">
@@ -715,7 +662,7 @@ function Setup({
                           aria-label="Environment"
                           className={controlClass}
                           value={environmentOverride}
-                          disabled={busy || forced.forced}
+                          disabled={busy}
                           onChange={(event) => {
                             setEnvironmentOverride(event.target.value);
                             setConnection(null);
@@ -723,7 +670,7 @@ function Setup({
                           }}
                         >
                           <option value="">Default: {environmentLabel}</option>
-                          {(envs.data ?? []).filter((env) => env.status === "active" && (!managedOnly || env.driver !== "local")).map((env) => (
+                          {(envs.data ?? []).filter((env) => env.status === "active").map((env) => (
                             <option key={env.id} value={env.id}>{environmentDisplayLabel(env)}</option>
                           ))}
                         </select>
@@ -1118,8 +1065,7 @@ function Setup({
                             aria-label="Environment"
                             className={controlClass}
                             value={environmentOverride}
-                            disabled={forced.forced}
-                            onChange={(event) => {
+                                                        onChange={(event) => {
                               setEnvironmentOverride(event.target.value);
                               setConnection(null);
                               resetTest();
@@ -1130,7 +1076,7 @@ function Setup({
                               Default: {environmentLabel}
                             </option>
                             {(envs.data ?? [])
-                              .filter((env) => env.status === "active" && (!managedOnly || env.driver !== "local"))
+                              .filter((env) => env.status === "active")
                               .map((env) => (
                                 <option key={env.id} value={env.id}>
                                   {environmentDisplayLabel(env)}

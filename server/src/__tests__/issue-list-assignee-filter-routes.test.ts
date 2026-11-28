@@ -64,7 +64,7 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
         type: "board",
         userId,
         memberships: [{ membershipRole: "owner", status: "active", principalId: userId }],
-        source: "cloud_tenant",
+        source: "session",
         isInstanceAdmin: false,
       };
       next();

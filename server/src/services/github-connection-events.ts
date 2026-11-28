@@ -12,32 +12,30 @@ import {
   publishActivity,
   type ActivityPublication,
 } from "./activity-log.js";
-import {
-  createPaperclipCloudConnector,
-  paperclipCloudConnectorConfigFromEnv,
-  type PaperclipCloudConnector,
-  type SealedConnectorEvents,
-} from "./paperclip-cloud-connector.js";
+import { isInstanceGitHubAppStrategy } from "./instance-github-app.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import { logger } from "../middleware/logger.js";
 
-type LeasedEvent = SealedConnectorEvents["events"][number];
+type GitHubWebhookEvent = {
+  /** GitHub's `X-GitHub-Delivery` id, unique per delivery. */
+  id: string;
+  provider: "github";
+  event: string;
+  action: string | null;
+  installationId: string | null;
+  repositoryId: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+};
 type GitHubBinding = {
   id: string;
   connectionId: string;
   grantId: string;
-  subject: string;
   installationId: string;
   providerTenant: NonNullable<typeof connectionGrants.$inferSelect.providerTenant>;
 };
 
-export type GitHubConnectionEventPollResult = {
-  leased: number;
-  processed: number;
-  duplicate: number;
-  ignored: number;
-  failed: number;
-};
+export type GitHubWebhookResult = "processed" | "duplicate" | "ignored";
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -87,11 +85,79 @@ function compact(values: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
- * Treat the sealed Cloud batch as an untrusted boundary. Cloud already normalizes
- * GitHub payloads, but the instance independently allowlists and bounds the small
- * reconciliation record that it persists and processes.
+ * Turn a signature-verified GitHub webhook body into the small, bounded
+ * reconciliation record this service persists and processes. Only an allowlist
+ * of fields survives; everything else in the delivery is dropped.
  */
-function normalizeLeasedPayload(event: LeasedEvent): Record<string, unknown> {
+export function normalizeGitHubWebhook(
+  deliveryId: string,
+  eventName: string,
+  body: unknown,
+  receivedAt: Date,
+): GitHubWebhookEvent {
+  const raw = record(body);
+  const pullRequest = record(raw.pull_request);
+  const repository = record(raw.repository);
+  const installation = record(raw.installation);
+  const sender = record(raw.sender);
+  const ids = (value: unknown) => Array.isArray(value)
+    ? value.slice(0, 1_000).map((item) => String(record(item).id ?? ""))
+    : [];
+  const stringId = (value: unknown) => (typeof value === "number" || typeof value === "string") ? String(value) : null;
+  const action = boundedString(raw.action, 100);
+  const installationId = identifier(stringId(installation.id));
+  const repositoryId = identifier(stringId(repository.id));
+  const payload: Record<string, unknown> = {
+    event: eventName,
+    action,
+    installationId,
+    repositoryId,
+    repository: boundedString(repository.full_name, 300),
+    senderId: identifier(stringId(sender.id)),
+    senderLogin: boundedString(sender.login, 100),
+  };
+  if (eventName === "pull_request") {
+    const head = record(pullRequest.head);
+    const base = record(pullRequest.base);
+    Object.assign(payload, {
+      number: pullRequest.number,
+      url: pullRequest.html_url,
+      state: pullRequest.state,
+      merged: pullRequest.merged === true,
+      mergedAt: pullRequest.merged_at,
+      updatedAt: pullRequest.updated_at,
+      headRef: head.ref,
+      headSha: head.sha,
+      baseRef: base.ref,
+      baseSha: base.sha,
+    });
+  } else if (eventName === "installation_repositories") {
+    Object.assign(payload, {
+      repositorySelection: raw.repository_selection,
+      repositoriesAdded: ids(raw.repositories_added),
+      repositoriesRemoved: ids(raw.repositories_removed),
+    });
+  } else if (eventName === "installation") {
+    const account = record(installation.account);
+    Object.assign(payload, {
+      accountId: stringId(account.id),
+      accountLogin: account.login,
+      repositorySelection: installation.repository_selection,
+    });
+  }
+  return {
+    id: deliveryId,
+    provider: "github",
+    event: eventName,
+    action,
+    installationId,
+    repositoryId,
+    payload,
+    createdAt: receivedAt.toISOString(),
+  };
+}
+
+function normalizeLeasedPayload(event: GitHubWebhookEvent): Record<string, unknown> {
   const payload = record(event.payload);
   const base = {
     event: boundedString(payload.event, 100),
@@ -146,20 +212,13 @@ function bindingRows(rows: Array<{
   return rows.flatMap(({ grant, connection }) => {
     const config = record(connection.config);
     const oauth = record(config.oauth);
-    if (config.sourceTemplateKey !== "github" || oauth.connectorProfile !== "github.code") return [];
+    if (config.sourceTemplateKey !== "github" || !isInstanceGitHubAppStrategy(oauth.strategy)) return [];
     const github = grant.providerTenant?.github;
     if (!github || grant.status !== "active") return [];
-    const subject = grant.kind === "agent" && grant.subjectAgentId
-      ? `agent:${grant.subjectAgentId}`
-      : grant.kind === "user" && grant.subjectUserId
-        ? grant.subjectUserId
-        : null;
-    if (!subject) return [];
     return github.installationIds.map((installationId) => ({
       id: `${grant.id}_${installationId}`,
       connectionId: connection.id,
       grantId: grant.id,
-      subject,
       installationId,
       providerTenant: grant.providerTenant!,
     }));
@@ -208,15 +267,11 @@ function githubSnapshotUpdate(payload: Record<string, unknown>) {
 export function githubConnectionEventService(
   db: Db,
   options: {
-    connector?: PaperclipCloudConnector;
-    env?: NodeJS.ProcessEnv;
     now?: () => Date;
     wakeup?: NonNullable<Parameters<typeof issueThreadInteractionService>[1]>["wakeup"];
   } = {},
 ) {
   const now = options.now ?? (() => new Date());
-  let nextPollAt = 0;
-  let emptyPolls = 0;
 
   async function activeBindings() {
     const rows = await db.select({ grant: connectionGrants, connection: toolConnections })
@@ -230,7 +285,7 @@ export function githubConnectionEventService(
     return bindingRows(rows);
   }
 
-  async function applyPullRequestEvent(event: LeasedEvent) {
+  async function applyPullRequestEvent(event: GitHubWebhookEvent) {
     const snapshot = githubSnapshotUpdate(event.payload);
     if (!snapshot) return;
     const appliedAt = now();
@@ -262,9 +317,9 @@ export function githubConnectionEventService(
     }
   }
 
-  async function applyInstallationEvent(database: Db, binding: GitHubBinding, event: LeasedEvent) {
-    // Bindings are loaded before the Cloud request. Lock and read the grant
-    // again so a refresh completed during that request cannot be overwritten.
+  async function applyInstallationEvent(database: Db, binding: GitHubBinding, event: GitHubWebhookEvent) {
+    // Bindings are loaded before processing. Lock and read the grant again so
+    // a refresh completed in the meantime cannot be overwritten.
     const [currentGrant] = await database.select().from(connectionGrants).where(and(
       eq(connectionGrants.id, binding.grantId),
       eq(connectionGrants.status, "active"),
@@ -328,7 +383,7 @@ export function githubConnectionEventService(
     }).where(eq(toolConnections.id, binding.connectionId));
   }
 
-  async function processBindings(bindings: GitHubBinding[], event: LeasedEvent) {
+  async function processBindings(bindings: GitHubBinding[], event: GitHubWebhookEvent) {
     const receiptAt = now();
     const normalizedEvent = { ...event, payload: normalizeLeasedPayload(event) };
     const [receipt] = await db.insert(connectionEventDeliveries).values({
@@ -442,71 +497,15 @@ export function githubConnectionEventService(
   }
 
   return {
-    async pollOnce(): Promise<GitHubConnectionEventPollResult> {
-      if (now().getTime() < nextPollAt) {
-        return { leased: 0, processed: 0, duplicate: 0, ignored: 0, failed: 0 };
-      }
-      const bindings = await activeBindings();
-      if (bindings.length === 0) {
-        nextPollAt = now().getTime() + 5 * 60_000;
-        return { leased: 0, processed: 0, duplicate: 0, ignored: 0, failed: 0 };
-      }
-      const config = options.connector ? null : paperclipCloudConnectorConfigFromEnv(options.env);
-      const connector = options.connector ?? (config ? createPaperclipCloudConnector({ config }) : null);
-      if (!connector) {
-        nextPollAt = now().getTime() + 5 * 60_000;
-        return { leased: 0, processed: 0, duplicate: 0, ignored: 0, failed: 0 };
-      }
-      const first = bindings[0]!;
-      const lease = await connector.leaseEvents({ subject: first.subject });
-      if (!lease) {
-        emptyPolls += 1;
-        nextPollAt = now().getTime() + Math.min(5 * 60_000, 5_000 * (2 ** Math.min(emptyPolls, 6)));
-        return { leased: 0, processed: 0, duplicate: 0, ignored: 0, failed: 0 };
-      }
-      emptyPolls = 0;
-      nextPollAt = now().getTime() + 5_000;
-      const result: GitHubConnectionEventPollResult = {
-        leased: lease.events.length,
-        processed: 0,
-        duplicate: 0,
-        ignored: 0,
-        failed: 0,
-      };
-      const acknowledge: string[] = [];
-      for (const event of lease.events) {
-        const matched = bindings.filter((binding) => event.bindingIds.includes(binding.id));
-        if (matched.length === 0) {
-          result.ignored += 1;
-          acknowledge.push(event.id);
-          continue;
-        }
-        try {
-          const status = await processBindings(matched, event);
-          result[status] += 1;
-          acknowledge.push(event.id);
-          if (event.event === "installation" && (event.action === "deleted" || event.action === "suspend")) {
-            await Promise.all(matched.map((binding) => connector.setWebhookBinding({
-              subject: binding.subject,
-              id: binding.id,
-              installationId: binding.installationId,
-              connectionId: binding.connectionId,
-              grantId: binding.grantId,
-              active: false,
-            })));
-          }
-        } catch {
-          result.failed += 1;
-        }
-      }
-      if (acknowledge.length > 0) {
-        await connector.acknowledgeEvents({
-          subject: first.subject,
-          leaseId: lease.leaseId,
-          deliveryIds: acknowledge,
-        });
-      }
-      return result;
+    /**
+     * Apply one signature-verified GitHub App delivery. Redeliveries of an
+     * already processed delivery id are acknowledged without side effects.
+     */
+    async handleWebhook(event: GitHubWebhookEvent): Promise<GitHubWebhookResult> {
+      if (!event.installationId) return "ignored";
+      const bindings = (await activeBindings()).filter((binding) => binding.installationId === event.installationId);
+      if (bindings.length === 0) return "ignored";
+      return processBindings(bindings, event);
     },
   };
 }

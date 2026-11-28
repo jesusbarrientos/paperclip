@@ -136,10 +136,7 @@ export function getRecommendedConnectionMethod(
     const capabilityKey = method.capabilityProfile?.key;
     return capabilityKey === "write" || capabilityKey === "draft";
   });
-  const managedMethods = methods.filter((method) =>
-    method.oauthStrategy === "paperclip_cloud_connector"
-    || method.oauthStrategy === "paperclip_id_connector"
-  );
+  const managedMethods = methods.filter((method) => method.oauthStrategy === "instance_github_app");
 
   // Prefer the permissions needed for agent work, then the simplest sign-in.
   // Explicit read-only selections pass their own capability group here.
@@ -162,7 +159,7 @@ export function getAvailableConnectionMethod(
 
 export function connectionMethodSupportsAutomaticOAuth(method: ConnectionMethodDef | null | undefined): boolean {
   return method?.auth === "oauth" && (
-    (method.oauthStrategy === "paperclip_cloud_connector" || method.oauthStrategy === "paperclip_id_connector")
+    method.oauthStrategy === "instance_github_app"
     || method.ownershipModes.includes("dcr")
   );
 }

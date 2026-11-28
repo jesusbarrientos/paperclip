@@ -13,7 +13,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { queryKeys } from "../lib/queryKeys";
-import { isPlatformManagedEnvironment } from "../lib/managed-sandbox-environment";
+import { isBuiltInEnvironment } from "../lib/environment-display";
 import { AgentStatusBadge, AgentStatusCapsule } from "../components/StatusBadge";
 import { MembershipAction } from "../components/MembershipAction";
 import { StarToggle } from "../components/StarToggle";
@@ -132,7 +132,7 @@ function describeEnvironment(
   environment: Environment,
   capabilities?: EnvironmentCapabilities | null,
 ): EnvironmentDescriptor {
-  const detail = isPlatformManagedEnvironment(environment)
+  const detail = isBuiltInEnvironment(environment)
     ? "Managed by Paperclip"
     : environment.driver === "sandbox"
       ? `${getSandboxProviderLabel(environment, capabilities)} sandbox provider`

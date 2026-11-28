@@ -3,8 +3,7 @@ import { TaskBrowserFooter } from "@/components/task-side-panel/TaskBrowserFoote
 import { TaskBrowserActivity } from "@/components/task-side-panel/TaskBrowserActivity";
 import type { TaskBrowser } from "@paperclipai/shared";
 import { DispositionRecoveryNotice } from "../components/DispositionRecoveryNotice";
-import { CloudSignIn } from "../components/CloudSignIn";
-import { CloudAccessError } from "../components/CloudAccessGate";
+import { AccessError } from "../components/AccessGate";
 import { SetupPrompt } from "./apps/chat/SetupPrompt";
 import { MediaArtifactCard } from "@/components/artifacts/MediaArtifactCard";
 
@@ -2274,10 +2273,6 @@ export function DesignGuide() {
         </p>
       </Section>
 
-      <Section title="Cloud sign-in unavailable">
-        <CloudSignIn cloud={{ managed: true, managedBy: "paperclip-cloud", cloudBaseUrl: null, stackSlug: null }} returnTo="/" />
-      </Section>
-
       <Section title="Saved provider API keys">
         <SavedProviderKeySelect options={[{ id: "example", label: "Claude API key (Your key)", binding: { type: "user_secret_ref", key: "ANTHROPIC_API_KEY", version: "latest" } }]} value="example" onChange={() => {}} loading={false} error={false} />
         <SavedProviderKeySelect options={[]} value="" onChange={() => {}} loading error={false} />
@@ -2414,13 +2409,13 @@ export function DesignGuide() {
 
       <Section title="Connection recovery">
         <SubSection title="Waiting for server">
-          <CloudAccessError temporary retrying={false} onRetry={() => undefined} />
+          <AccessError temporary retrying={false} onRetry={() => undefined} />
         </SubSection>
         <SubSection title="Checking connection">
-          <CloudAccessError temporary retrying onRetry={() => undefined} />
+          <AccessError temporary retrying onRetry={() => undefined} />
         </SubSection>
         <SubSection title="Access check failed">
-          <CloudAccessError temporary={false} retrying={false} onRetry={() => undefined} />
+          <AccessError temporary={false} retrying={false} onRetry={() => undefined} />
         </SubSection>
       </Section>
 

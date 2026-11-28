@@ -6,8 +6,6 @@ import {
 } from "@paperclipai/shared";
 import { useOrganization } from "../context/OrganizationContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
-import { useCloudInstance } from "../hooks/useCloudInstance";
-import { cloudPortfolioManageUrl } from "../lib/cloudLinks";
 import { navigateTopLevel } from "@/lib/browserNavigation";
 import { organizationApi } from "../api/organization";
 import { assetsApi } from "../api/assets";
@@ -31,10 +29,6 @@ export function OrganizationSettings() {
   const { organization } = useOrganization();
   const { setBreadcrumbs } = useBreadcrumbs();
   const queryClient = useQueryClient();
-  const cloud = useCloudInstance();
-  // Managed instances derive the task ID prefix from the company name, so a
-  // rename here also renumbers the existing task IDs.
-  const isCloudManaged = Boolean(cloud);
   // General settings local state
   const [companyName, setCompanyName] = useState("");
   const [description, setDescription] = useState("");
@@ -172,12 +166,6 @@ export function OrganizationSettings() {
               value={companyName}
               onChange={(e) => setCompanyName(e.target.value)}
             />
-            {isCloudManaged && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Renaming can change this company's task ID prefix. Existing task IDs are
-                renumbered and old task links stop resolving.
-              </p>
-            )}
           </Field>
           <Field
             label="Description"

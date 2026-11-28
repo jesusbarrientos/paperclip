@@ -4,7 +4,6 @@ import { Puzzle, ArrowLeft, ShieldAlert, ActivitySquare, CheckCircle, XCircle, L
 import type { PluginLocalFolderDeclaration } from "@paperclipai/shared";
 import { useOrganization } from "@/context/OrganizationContext";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
-import { useManagedSandboxOnly } from "@/hooks/useManagedSandboxOnly";
 import { Link, Navigate, useParams } from "@/lib/router";
 import { PluginSlotMount, usePluginSlots } from "@/plugins/slots";
 import { pluginsApi, type PluginLocalFolderStatus } from "@/api/plugins";
@@ -63,7 +62,6 @@ export function PluginSettings() {
   const { organization } = useOrganization();
   const { setBreadcrumbs } = useBreadcrumbs();
   const { pluginId } = useParams<{ pluginId: string }>();
-  const { hideHostPaths } = useManagedSandboxOnly();
   const [activeTab, setActiveTab] = useState<"configuration" | "status">("configuration");
 
   const { data: plugin, isLoading: pluginLoading } = useQuery({
@@ -150,7 +148,7 @@ export function PluginSettings() {
   // filesystem, so the whole section disappears and the Settings tab falls back
   // to whatever else the plugin declares. The section also stays hidden until
   // the policy is known.
-  const hasLocalFolders = localFolderDeclarations.length > 0 && !hideHostPaths;
+  const hasLocalFolders = localFolderDeclarations.length > 0;
   const environmentDriverNames = environmentDrivers
     .map((driver) => driver.displayName?.trim() || driver.driverKey)
     .filter((name, index, values) => values.indexOf(name) === index);

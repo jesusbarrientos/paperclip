@@ -7,7 +7,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { INSTANCE_FEATURE_KEYS } from "@paperclipai/shared";
 import type {
   InstanceExperimentalSettings as InstanceExperimentalSettingsPayload,
-  InstanceExperimentalSettingsWithManaged,
 } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InstanceExperimentalSettings } from "./InstanceExperimentalSettings";
@@ -78,7 +77,6 @@ function defaultExperimentalSettings(): InstanceExperimentalSettingsPayload {
     enableEnvironments: false,
     enableNativeRunner: false,
     enableAiConnectionRouters: false,
-    enableManagedSandboxOnly: false,
     enableIsolatedWorkspaces: false,
     enableIsolatedWorkspacesByDefault: false,
     enableStreamlinedLeftNavigation: true,
@@ -111,7 +109,6 @@ function defaultExperimentalSettings(): InstanceExperimentalSettingsPayload {
     autoRestartDevServerWhenIdle: false,
     enableWorkspaceBranchReconcileForward: true,
     enableWorkspaceDirtyQuarantineRepair: true,
-    enableOwnerInstanceAdmin: false,
     enableSandboxDuplexBridge: false,
     enableRunnerPreviewIngress: false,
     enableWorktreeRunExecution: false,
@@ -792,169 +789,11 @@ describe("InstanceExperimentalSettings — Conference Room Chat card (PAP-11233)
 
 });
 
-describe("InstanceExperimentalSettings — cloud-managed keys", () => {
-  const MANAGED_BADGE_TEXT = "Managed by Paperclip Cloud";
-
-  let container: HTMLDivElement;
-  let root: Root | null = null;
-  let queryClient: QueryClient;
-
-  async function renderPage(settings: InstanceExperimentalSettingsWithManaged) {
-    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ ...settings });
-    root = createRoot(container);
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    flushSync(() => {
-      root!.render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/BUT/organization/settings/instance/experimental"]}>
-            <InstanceExperimentalSettings />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    });
-    await flushReact();
-  }
-
-  beforeEach(() => {
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    mockInstanceSettingsApi.updateExperimental.mockImplementation(async (patch) => ({
-      ...defaultExperimentalSettings(),
-      ...patch,
-    }));
-  });
-
-  afterEach(() => {
-    flushSync(() => {
-      root?.unmount();
-    });
-    root = null;
-    queryClient?.clear();
-    container.remove();
-    vi.clearAllMocks();
-  });
-
-  it("renders a managed key locked with the badge while unmanaged keys stay editable", async () => {
-    await renderPage({
-      ...defaultExperimentalSettings(),
-      enableBuiltInAgents: true,
-      managedKeys: {
-        enableBuiltInAgents: { managed: true, managedBy: "paperclip-cloud" },
-      },
-    });
-
-    expect(container.textContent).toContain(MANAGED_BADGE_TEXT);
-
-    const builtInAgentsToggle = container.querySelector<HTMLButtonElement>(BUILT_IN_AGENTS_TOGGLE_SELECTOR);
-    expect(builtInAgentsToggle?.getAttribute("aria-checked")).toBe("true");
-    expect(builtInAgentsToggle?.disabled).toBe(true);
-
-    await act(() => builtInAgentsToggle?.click());
-    await flushReact();
-    expect(mockInstanceSettingsApi.updateExperimental).not.toHaveBeenCalled();
-
-    const summariesToggle = container.querySelector<HTMLButtonElement>(SUMMARIES_TOGGLE_SELECTOR);
-    expect(summariesToggle?.disabled).toBe(false);
-
-    await act(() => summariesToggle?.click());
-    await flushReact();
-    expect(mockInstanceSettingsApi.updateExperimental).toHaveBeenCalledWith({
-      enableSummaries: true,
-    });
-  });
-
-  it("keeps a managed isolated-workspaces-by-default setting locked", async () => {
-    // The cloud overlay owns this key, so the tenant sees its value but cannot
-    // write it back and have the overlay immediately override the write.
-    await renderPage({
-      ...defaultExperimentalSettings(),
-      enableIsolatedWorkspaces: true,
-      enableIsolatedWorkspacesByDefault: true,
-      managedKeys: {
-        enableIsolatedWorkspacesByDefault: { managed: true, managedBy: "paperclip-cloud" },
-      },
-    });
-
-    const toggle = container.querySelector<HTMLButtonElement>(
-      ISOLATED_WORKSPACES_BY_DEFAULT_TOGGLE_SELECTOR,
-    );
-    expect(toggle?.getAttribute("aria-checked")).toBe("true");
-    expect(toggle?.disabled).toBe(true);
-    expect(container.textContent).toContain(MANAGED_BADGE_TEXT);
-
-    await act(() => toggle?.click());
-    await flushReact();
-    expect(mockInstanceSettingsApi.updateExperimental).not.toHaveBeenCalled();
-  });
-
-  it("keeps a managed chat connectors setting locked", async () => {
-    await renderPage({
-      ...defaultExperimentalSettings(),
-      managedKeys: { enableChatConnectors: { managed: true, managedBy: "paperclip-cloud" } },
-    });
-    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Toggle chat connectors experimental setting"]');
-    expect(toggle?.disabled).toBe(true);
-    expect(toggle?.getAttribute("aria-checked")).toBe("false");
-    expect(container.textContent).toContain(MANAGED_BADGE_TEXT);
-    await act(() => toggle?.click());
-    expect(mockInstanceSettingsApi.updateExperimental).not.toHaveBeenCalled();
-  });
-
-  it("locks Status Cards when managed Summaries is disabled", async () => {
-    await renderPage({
-      ...defaultExperimentalSettings(),
-      managedKeys: {
-        enableSummaries: { managed: true, managedBy: "paperclip-cloud" },
-      },
-    });
-
-    const statusCardsToggle = container.querySelector<HTMLButtonElement>(STATUS_CARDS_TOGGLE_SELECTOR);
-    expect(statusCardsToggle?.disabled).toBe(true);
-
-    await act(() => statusCardsToggle?.click());
-    await flushReact();
-    expect(mockInstanceSettingsApi.updateExperimental).not.toHaveBeenCalled();
-  });
-
-  it("locks Summaries on when managed Status Cards is enabled", async () => {
-    await renderPage({
-      ...defaultExperimentalSettings(),
-      enableSummaries: true,
-      enableStatusCards: true,
-      managedKeys: {
-        enableStatusCards: { managed: true, managedBy: "paperclip-cloud" },
-      },
-    });
-
-    const summariesToggle = container.querySelector<HTMLButtonElement>(SUMMARIES_TOGGLE_SELECTOR);
-    expect(summariesToggle?.disabled).toBe(true);
-
-    await act(() => summariesToggle?.click());
-    await flushReact();
-    expect(mockInstanceSettingsApi.updateExperimental).not.toHaveBeenCalled();
-  });
-
-  it("renders no managed badge and keeps toggles editable without managedKeys (self-hosted)", async () => {
-    await renderPage(defaultExperimentalSettings());
-
-    expect(container.textContent).not.toContain(MANAGED_BADGE_TEXT);
-
-    const builtInAgentsToggle = container.querySelector<HTMLButtonElement>(BUILT_IN_AGENTS_TOGGLE_SELECTOR);
-    expect(builtInAgentsToggle?.disabled).toBe(false);
-
-    await act(() => builtInAgentsToggle?.click());
-    await flushReact();
-    expect(mockInstanceSettingsApi.updateExperimental).toHaveBeenCalledWith({ enableBuiltInAgents: true });
-  });
-});
-
 describe("InstanceExperimentalSettings — card ordering and headings (PAP-393)", () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
 
-  async function renderPage(settings: InstanceExperimentalSettingsWithManaged) {
+  async function renderPage(settings: InstanceExperimentalSettingsPayload) {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({ ...settings });
     root = createRoot(container);
     const queryClient = new QueryClient({
@@ -1006,9 +845,7 @@ describe("InstanceExperimentalSettings — card ordering and headings (PAP-393)"
 
     const sections = [...container.querySelectorAll("section")];
     expect(sections.at(0)?.textContent).not.toContain("Run tasks in this worktree");
-    expect(sections.at(0)?.textContent).not.toContain("Managed Environment Only");
     expect(sections.at(-2)?.textContent).toContain("Run tasks in this worktree");
-    expect(sections.at(-2)?.textContent).toContain("Managed Environment Only");
     expect(sections.at(-2)?.textContent).toContain("Auto-Restart Dev Server When Idle");
     expect(sections.at(-2)?.textContent).toContain("Server Info Debug View");
     expect(sections.at(-2)?.textContent).toContain("Smoke Lab");
@@ -1068,7 +905,7 @@ describe("InstanceExperimentalSettings — operator-hidden cards", () => {
 
   async function renderPage(
     hiddenSettings?: string[],
-    settings: InstanceExperimentalSettingsWithManaged = defaultExperimentalSettings(),
+    settings: InstanceExperimentalSettingsPayload = defaultExperimentalSettings(),
   ) {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue(settings);
     root = createRoot(container);
@@ -1090,15 +927,12 @@ describe("InstanceExperimentalSettings — operator-hidden cards", () => {
   }
 
   it.each([
-    { cloud: false, enabled: false },
-    { cloud: false, enabled: true },
-    { cloud: true, enabled: false },
-    { cloud: true, enabled: true },
-  ])("offers no AI routing control with cloud=$cloud and enabled=$enabled", async ({ cloud, enabled }) => {
+    { enabled: false },
+    { enabled: true },
+  ])("offers no AI routing control with enabled=$enabled", async ({ enabled }) => {
     await renderPage(undefined, {
       ...defaultExperimentalSettings(),
       enableAiConnectionRouters: enabled,
-      ...(cloud ? { managedKeys: { enableAiConnectionRouters: { managed: true, managedBy: "paperclip-cloud" as const } } } : {}),
     });
 
     expect(container.textContent).toContain("Experimental features");
@@ -1125,9 +959,6 @@ describe("InstanceExperimentalSettings — operator-hidden cards", () => {
         enableIsolatedWorkspaces: true,
         enableIsolatedWorkspacesByDefault: true,
         enablePaperclipDeveloperMode: true,
-        managedKeys: {
-          enableIsolatedWorkspacesByDefault: { managed: true, managedBy: "paperclip-cloud" },
-        },
       },
     );
 

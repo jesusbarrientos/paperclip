@@ -17,7 +17,6 @@ export interface McpConnectionRequest {
   requiresSignIn: boolean;
   /** Fixed by the authorization request; null permits direct-instance selection. */
   companies: Array<{ id: string; name: string; logoUrl: string | null; canWrite: boolean }>;
-  setupUrl: string | null;
 }
 
 export interface McpConnectionSetup {

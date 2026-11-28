@@ -55,9 +55,8 @@ import {
 import {
   resolveAdapterTestEnvironmentId,
   resolveLocalDefaultEnvironmentId,
-  resolveManagedSandboxEnvironmentId,
 } from "../lib/adapter-test-environment";
-import { environmentDisplayLabel } from "../lib/managed-sandbox-environment";
+import { environmentDisplayLabel } from "../lib/environment-display";
 import { adapterCuratesModelOrder, extractModelName, extractProviderId } from "../lib/model-utils";
 import { queryKeys } from "../lib/queryKeys";
 import {
@@ -91,7 +90,6 @@ import { getAdapterDisplay, getAdapterLabel } from "../adapters/adapter-display-
 import { useDisabledAdaptersSync } from "../adapters/use-disabled-adapters";
 import { buildAgentUpdatePatch, omitUndefinedEntries, type AgentConfigOverlay } from "../lib/agent-config-patch";
 import { useAdapterCapabilities } from "../adapters/use-adapter-capabilities";
-import { resolveForcedKubernetesEnvironment } from "../lib/forced-kubernetes-environment";
 import { codexReasoningEffortOptions } from "../lib/codex-reasoning-effort";
 
 /* ---- Create mode values ---- */
@@ -397,26 +395,6 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     return next;
   }, [disabledTypes, experimentalSettings?.enableNativeRunner]);
   const environmentsEnabled = experimentalSettings?.enableEnvironments === true;
-  // Managed-sandbox-only policy: every agent runs in the platform-managed
-  // environment, so the form hides each host filesystem path and each
-  // execution-engine choice. Declared here because the field gates below and
-  // the adapter field props both read it.
-  const managedSandboxOnly = experimentalSettings?.enableManagedSandboxOnly === true;
-  // The gate the host-path fields use. It fails closed whenever the policy is
-  // unknown — in flight and also on a failed read: an unresolved policy reads as
-  // "not managed", which would show a stored working directory or
-  // instructions-file path.
-  const hideHostPaths = experimentalSettings === undefined || managedSandboxOnly;
-
-  // Instance execution policy (general settings). When `executionMode` is
-  // "kubernetes" the instance FORCES all execution onto the managed Kubernetes
-  // sandbox; "any"/absent leaves the full environment/adapter choice intact.
-  // Reuses the same general-settings query the rest of the UI uses.
-  const { data: generalSettings } = useQuery({
-    queryKey: queryKeys.instance.generalSettings,
-    queryFn: () => instanceSettingsApi.getGeneral(),
-    retry: false,
-  });
   const { data: instanceSettings } = useQuery({
     queryKey: queryKeys.instance.settings,
     queryFn: () => instanceSettingsApi.get(),
@@ -426,18 +404,8 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   const { data: environments = [] } = useQuery<Environment[]>({
     queryKey: queryKeys.environments.list(),
     queryFn: () => environmentsApi.list(),
-    // Load environments when the picker is enabled OR when execution is forced
-    // onto Kubernetes (so we can resolve and default to the managed K8s env even
-    // when the experimental environments picker is otherwise hidden).
-    enabled: environmentsEnabled || generalSettings?.executionMode === "kubernetes",
+    enabled: environmentsEnabled,
   });
-
-  // Setting-driven: resolve whether the instance forces Kubernetes execution and
-  // which loaded environment is the managed Kubernetes sandbox.
-  const { forced: forcedKubernetes, kubernetesEnvironment } = useMemo(
-    () => resolveForcedKubernetesEnvironment(generalSettings?.executionMode, environments),
-    [generalSettings?.executionMode, environments],
-  );
   const createSecret = useMutation({
     mutationFn: (input: { name: string; value: string }) => secretsApi.create(input),
     onSuccess: () => {
@@ -587,12 +555,8 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   const adapterCaps = getCapabilities(adapterType);
   const isLocal = adapterCaps.supportsInstructionsBundle || adapterCaps.supportsSkills || adapterCaps.supportsLocalAgentJwt;
   
-  // The legacy working directory is an absolute path on the host, so the
-  // managed-sandbox-only policy hides it. A stored value stays untouched; it is
-  // inert while every run happens in the platform-managed environment.
   const showLegacyWorkingDirectoryField =
     isLocal
-    && !hideHostPaths
     && shouldShowLegacyWorkingDirectoryField({ isCreate, adapterConfig: config });
   const uiAdapter = useMemo(() => getUIAdapter(adapterType), [adapterType]);
   const supportedEnvironmentDrivers = useMemo(
@@ -777,38 +741,14 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   // local default. The login affordance shows only when this environment is a
   // sandbox, because the canonical auth-missing check comes only from a sandbox
   // target.
-  //
-  // The resolution passes the same managed-sandbox-only policy inputs as the
-  // adapter Test target, so both resolve to the same environment. Under the
-  // policy a resolution that lands on the local environment redirects to the
-  // managed sandbox the real run uses. Without the redirect the login target
-  // stays local while the Test and the real run use the managed sandbox, so the
-  // login affordance reads the wrong target. The resolver throws when the policy
-  // is on but no managed sandbox is available; a render must not throw, so this
-  // resolution catches that case and resolves no login environment. The Test
-  // mutation surfaces the same case as a fail-closed error.
-  const effectiveLoginEnvironmentId = useMemo(() => {
-    try {
-      return resolveAdapterTestEnvironmentId({
-        agentDefaultEnvironmentId: rawCurrentDefaultEnvironmentId || null,
-        instanceDefaultEnvironmentId: instanceSettings?.defaultEnvironmentId ?? null,
-        localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(environments),
-        managedSandboxOnly: experimentalSettings?.enableManagedSandboxOnly === true,
-        managedSandboxEnvironmentId: resolveManagedSandboxEnvironmentId(environments),
-        // The policy hides the local environment, so an agent default that still
-        // points at the hidden local row names no visible environment. Pass the
-        // visible ids so the resolver redirects that stale local default to the
-        // managed sandbox instead of the hidden local id.
-        visibleEnvironmentIds: environments.map((environment) => environment.id),
-      });
-    } catch {
-      return null;
-    }
-  }, [
+  const effectiveLoginEnvironmentId = useMemo(() => resolveAdapterTestEnvironmentId({
+    agentDefaultEnvironmentId: rawCurrentDefaultEnvironmentId || null,
+    instanceDefaultEnvironmentId: instanceSettings?.defaultEnvironmentId ?? null,
+    localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(environments),
+  }), [
     rawCurrentDefaultEnvironmentId,
     instanceSettings?.defaultEnvironmentId,
     environments,
-    experimentalSettings?.enableManagedSandboxOnly,
   ]);
   const effectiveLoginEnvironment = useMemo(
     () => environments.find((environment) => environment.id === effectiveLoginEnvironmentId) ?? null,
@@ -826,16 +766,6 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     queryFn: () => environmentsApi.capabilities(),
     enabled: adapterCaps.login != null,
   });
-
-  // When the instance forces Kubernetes execution, new agents must default to the
-  // managed Kubernetes sandbox environment (never the implicit local default).
-  // Only applies in create mode and only once the K8s environment is loaded; if
-  // none is available the UI surfaces a notice instead of silently selecting it.
-  useEffect(() => {
-    if (!isCreate || !set || !forcedKubernetes || !kubernetesEnvironment) return;
-    if (currentDefaultEnvironmentId === kubernetesEnvironment.id) return;
-    set({ defaultEnvironmentId: kubernetesEnvironment.id });
-  }, [isCreate, set, forcedKubernetes, kubernetesEnvironment, currentDefaultEnvironmentId]);
 
   const runnableEnvironments = useMemo(
     () => environments.filter((environment) => {
@@ -858,15 +788,12 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   // single entry already means the user has more than one environment configured
   // (Local + that environment) and the override selector is meaningful.
   const showEnvironmentOverrideControl = environmentsEnabled && (
-    forcedKubernetes ||
     currentDefaultEnvironmentId.length > 0 ||
     runnableEnvironments.length >= 1
   );
   const inheritedEnvironmentLabel = instanceDefaultEnvironment
     ? environmentDisplayLabel(instanceDefaultEnvironment)
-    : managedSandboxOnly
-      ? "Paperclip Computer"
-      : "Local";
+    : "Local";
 
   const runnerProvider = adapterType === "paperclip_runner"
     ? String(isCreate ? props.values.adapterSchemaValues?.provider ?? "codex"
@@ -919,11 +846,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     eff: eff as <T>(group: "adapterConfig", field: string, original: T) => T,
     mark: mark as (group: "adapterConfig", field: string, value: unknown) => void,
     models,
-    // Resolve the effective instructions-file gate once. The instructions file
-    // is an absolute host path, so the managed-sandbox-only policy hides it for
-    // every adapter without a per-adapter edit.
-    hideInstructionsFile: hideInstructionsFile || hideHostPaths,
-    managedSandboxOnly: hideHostPaths,
+    hideInstructionsFile,
   };
 
   // Section toggle state — advanced always starts collapsed
@@ -976,56 +899,37 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
       // fix. Agents with their own environment never need the settings.
       let settings = instanceSettings;
       let environmentList = environments;
-      let managedSandboxOnly = experimentalSettings?.enableManagedSandboxOnly === true;
       if (!rawCurrentDefaultEnvironmentId) {
         // The agent has no own environment, so the Test resolves the instance
-        // default, the local default, or the managed sandbox. Resolve the
-        // settings, the environment list, and the managed-sandbox-only policy
-        // here, because the render-time queries can be unsettled, or the
-        // environments query can be disabled under the managed-sandbox-only
-        // policy. A failure surfaces an honest error, not a silent host probe
-        // that reports a false result.
+        // default or the local default. Resolve the settings and the
+        // environment list here, because the render-time queries can be
+        // unsettled or the environments query can be disabled. A failure
+        // surfaces an honest error, not a silent host probe that reports a
+        // false result.
         try {
-          const [resolvedSettings, resolvedEnvironments, resolvedExperimental] =
-            await Promise.all([
-              queryClient.ensureQueryData({
-                queryKey: queryKeys.instance.settings,
-                queryFn: () => instanceSettingsApi.get(),
-              }),
-              queryClient.ensureQueryData({
-                queryKey: queryKeys.environments.list(),
-                queryFn: () => environmentsApi.list(),
-              }),
-              queryClient.ensureQueryData({
-                queryKey: queryKeys.instance.experimentalSettings,
-                queryFn: () => instanceSettingsApi.getExperimental(),
-              }),
-            ]);
+          const [resolvedSettings, resolvedEnvironments] = await Promise.all([
+            queryClient.ensureQueryData({
+              queryKey: queryKeys.instance.settings,
+              queryFn: () => instanceSettingsApi.get(),
+            }),
+            queryClient.ensureQueryData({
+              queryKey: queryKeys.environments.list(),
+              queryFn: () => environmentsApi.list(),
+            }),
+          ]);
           settings = resolvedSettings;
           environmentList = resolvedEnvironments;
-          managedSandboxOnly = resolvedExperimental?.enableManagedSandboxOnly === true;
         } catch {
           throw new Error(
             "Could not load environment settings to determine which environment to test in. Retry the test.",
           );
         }
       }
-      // Mirror the server run-time resolution, including the managed-sandbox-only
-      // redirect: when the resolution lands on the local environment and the
-      // policy is on, probe the managed sandbox the real run uses instead. The
-      // resolver throws when no managed sandbox is available, which the mutation
-      // surfaces as a fail-closed error rather than a local host probe.
+      // Mirror the server run-time resolution.
       const environmentId = resolveAdapterTestEnvironmentId({
         agentDefaultEnvironmentId: rawCurrentDefaultEnvironmentId || null,
         instanceDefaultEnvironmentId: settings?.defaultEnvironmentId ?? null,
         localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(environmentList),
-        managedSandboxOnly,
-        managedSandboxEnvironmentId: resolveManagedSandboxEnvironmentId(environmentList),
-        // The policy hides the local environment, so an agent default that still
-        // points at the hidden local row names no visible environment. Pass the
-        // visible ids so the resolver redirects that stale local default to the
-        // managed sandbox instead of sending the hidden local id to the server.
-        visibleEnvironmentIds: environmentList.map((environment) => environment.id),
       });
       const adapterConfig = buildAdapterConfigForTest(adapterConfigPatch);
       const agentId = isCreate ? undefined : props.agent.id;
@@ -1470,35 +1374,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
       )}
 
       {/* ---- Execution ---- */}
-      {forcedKubernetes ? (
-        // Instance execution policy forces the managed Kubernetes sandbox
-        // (executionMode=kubernetes): never offer local / non-Kubernetes targets.
-        // Render the environment read-only instead of the selectable picker.
-        <div data-config-section="environment" className={cn(!cards && (isCreate ? "border-t border-border" : "border-b border-border"))}>
-          {cards
-            ? <h3 className="text-sm font-medium mb-3">Environment</h3>
-            : <div className="px-4 py-2 text-xs font-medium text-muted-foreground">Environment</div>
-          }
-          <div className={cn(cards ? "border border-border rounded-lg p-4 space-y-3" : "px-4 pb-3 space-y-3")}>
-            <Field
-              label="Default environment"
-              hint="This instance runs all agents in the Kubernetes sandbox. Local execution is disabled."
-            >
-              {kubernetesEnvironment ? (
-                <div className={cn(inputClass, "flex items-center text-muted-foreground")}>
-                  {kubernetesEnvironment.name} · Kubernetes sandbox
-                </div>
-              ) : (
-                <div className="rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-                  This instance requires the Kubernetes sandbox, but no managed Kubernetes
-                  environment is available for this organization yet. Configure one before creating
-                  agents; execution will not fall back to local.
-                </div>
-              )}
-            </Field>
-          </div>
-        </div>
-      ) : showEnvironmentOverrideControl ? (
+      {showEnvironmentOverrideControl ? (
         <div data-config-section="environment" className={cn(!cards && (isCreate ? "border-t border-border" : "border-b border-border"))}>
           {cards
             ? <h3 className="text-sm font-medium mb-3">Environment</h3>
@@ -1808,52 +1684,40 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                 onToggle={() => setConfigurationAdvancedOpen(!configurationAdvancedOpen)}
               >
                 <div className="space-y-3">
-                  {isLocal && (<>              {/*
-                The command names a binary on the execution host, so the
-                managed-sandbox-only policy hides it: the platform-managed image
-                owns the binary. Hiding is presentation only. A stored
-                `adapterConfig.command` stays as it is and the server does not
-                reject one, because an import carries adapter configuration
-                written on another instance; rejecting it would break that flow.
-                The value is inert while the policy is on. The field also stays
-                hidden until the policy is known, so a stored command never
-                flashes on a managed instance.
-              */}
-              {!hideHostPaths && (
-                <Field label="Command" hint={help.localCommand}>
-                  <DraftInput
-                    value={
-                      isCreate
-                        ? val!.command
-                        : eff(
-                            "adapterConfig",
-                            adapterCommandField,
-                            String(
-                              config.command ?? "",
-                            ),
-                          )
-                    }
-                    onCommit={(v) =>
-                      isCreate
-                        ? set!({ command: v })
-                        : mark("adapterConfig", adapterCommandField, v || null)
-                    }
-                    immediate
-                    className={inputClass}
-                    placeholder={
-                      ({
-                        claude_local: "claude",
-                        codex_local: "codex",
-                        gemini_local: "gemini",
-                        kimi_local: "kimi",
-                        pi_local: "pi",
-                        cursor: "agent",
-                        opencode_local: "opencode",
-                      } as Record<string, string>)[adapterType] ?? adapterType.replace(/_local$/, "")
-                    }
-                  />
-                </Field>
-              )}
+                  {isLocal && (<>
+              <Field label="Command" hint={help.localCommand}>
+                <DraftInput
+                  value={
+                    isCreate
+                      ? val!.command
+                      : eff(
+                          "adapterConfig",
+                          adapterCommandField,
+                          String(
+                            config.command ?? "",
+                          ),
+                        )
+                  }
+                  onCommit={(v) =>
+                    isCreate
+                      ? set!({ command: v })
+                      : mark("adapterConfig", adapterCommandField, v || null)
+                  }
+                  immediate
+                  className={inputClass}
+                  placeholder={
+                    ({
+                      claude_local: "claude",
+                      codex_local: "codex",
+                      gemini_local: "gemini",
+                      kimi_local: "kimi",
+                      pi_local: "pi",
+                      cursor: "agent",
+                      opencode_local: "opencode",
+                    } as Record<string, string>)[adapterType] ?? adapterType.replace(/_local$/, "")
+                  }
+                />
+              </Field>
 
               <Field label="Extra args (comma-separated)" hint={help.extraArgs}>
                 <DraftInput

@@ -46,7 +46,7 @@ const mockResolveEnvironmentExecutionTarget = vi.hoisted(() => vi.fn());
 const mockInstanceSettingsService = vi.hoisted(() => ({
   get: vi.fn(async () => ({ defaultEnvironmentId: null as string | null })),
   getGeneral: vi.fn(async () => ({ censorUsernameInLogs: false })),
-  getExperimental: vi.fn(async () => ({ enableManagedSandboxOnly: false })),
+  getExperimental: vi.fn(async () => ({})),
 }));
 
 vi.mock("../services/index.js", () => ({
@@ -186,7 +186,7 @@ describe("agent test-environment route", () => {
     vi.resetModules();
     vi.clearAllMocks();
     mockInstanceSettingsService.get.mockResolvedValue({ defaultEnvironmentId: null });
-    mockInstanceSettingsService.getExperimental.mockResolvedValue({ enableManagedSandboxOnly: false });
+    mockInstanceSettingsService.getExperimental.mockResolvedValue({});
     mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue(null);
     mockAccessService.decide.mockResolvedValue({
       allowed: true,
@@ -304,19 +304,6 @@ describe("agent test-environment route", () => {
     expect(testEnvironmentSpy).toHaveBeenCalledWith(expect.objectContaining({ executionTarget: null }));
   });
 
-  it("uses the managed sandbox when managed-only execution has no configured default", async () => {
-    mockInstanceSettingsService.getExperimental.mockResolvedValue({ enableManagedSandboxOnly: true });
-    mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue({ id: "11111111-1111-4111-8111-111111111111" });
-    const target = { kind: "remote", transport: "sandbox", remoteCwd: "/workspace", providerKey: "daytona", runner: { execute: vi.fn() } };
-    mockResolveEnvironmentExecutionTarget.mockResolvedValue(target);
-    const app = await createApp();
-    const res = await request(app)
-      .post("/api/adapters/external_test/test-environment")
-      .send({ environmentId: null });
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(testEnvironmentSpy).toHaveBeenCalledWith(expect.objectContaining({ executionTarget: target }));
-  });
-
   it("never probes the host when an inherited environment is missing", async () => {
     mockInstanceSettingsService.get.mockResolvedValue({ defaultEnvironmentId: "11111111-1111-4111-8111-111111111111" });
     mockEnvironmentService.getById.mockResolvedValue(null);
@@ -325,17 +312,6 @@ describe("agent test-environment route", () => {
       .post("/api/adapters/external_test/test-environment")
       .send({ adapterConfig: {} });
     expect(res.body.checks).toEqual([expect.objectContaining({ code: "environment_not_found" })]);
-    expect(testEnvironmentSpy).not.toHaveBeenCalled();
-  });
-
-  it("does not probe locally when managed-only execution has no default or sandbox", async () => {
-    mockInstanceSettingsService.getExperimental.mockResolvedValue({ enableManagedSandboxOnly: true });
-    const app = await createApp();
-    const res = await request(app)
-      .post("/api/adapters/external_test/test-environment")
-      .send({ adapterConfig: {} });
-    expect(res.status).toBe(422);
-    expect(res.body.details.code).toBe("managed_sandbox_unavailable");
     expect(testEnvironmentSpy).not.toHaveBeenCalled();
   });
 
@@ -831,99 +807,4 @@ describe("agent test-environment route", () => {
     });
   });
 
-  describe("managed-sandbox-only redirect", () => {
-    const localEnvironmentId = "33333333-3333-4333-8333-333333333333";
-    const managedSandboxEnvironment = {
-      id: "44444444-4444-4444-8444-444444444444",
-      name: "Managed sandbox",
-      driver: "sandbox",
-      status: "active",
-      config: { provider: "fake-plugin" },
-    };
-    const localEnvironment = {
-      id: localEnvironmentId,
-      name: "Local host",
-      driver: "local",
-      status: "active",
-      config: {},
-    };
-
-    it("redirects a local-environment Test onto the managed sandbox and never probes the host", async () => {
-      mockEnvironmentService.getById.mockResolvedValue(localEnvironment);
-      mockInstanceSettingsService.getExperimental.mockResolvedValue({
-        enableManagedSandboxOnly: true,
-      });
-      mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue(
-        managedSandboxEnvironment,
-      );
-      mockResolveEnvironmentExecutionTarget.mockResolvedValueOnce({
-        kind: "remote",
-        transport: "sandbox",
-        remoteCwd: "/home/user/paperclip-workspace",
-        providerKey: "fake-plugin",
-        runner: { execute: vi.fn() },
-      });
-      const app = await createApp();
-
-      const res = await request(app)
-        .post("/api/adapters/external_test/test-environment")
-        .send({ adapterConfig: {}, environmentId: localEnvironmentId });
-
-      expect(res.status, JSON.stringify(res.body)).toBe(200);
-      // The Test leases and probes the managed sandbox the real run uses, not
-      // the local host that the agent default still names.
-      expect(mockEnvironmentRuntime.acquireRunLease).toHaveBeenCalledWith(
-        expect.objectContaining({
-          environment: expect.objectContaining({ id: managedSandboxEnvironment.id }),
-        }),
-      );
-      expect(testEnvironmentSpy).toHaveBeenCalledTimes(1);
-      expect(testEnvironmentSpy.mock.calls[0]?.[0]).toMatchObject({
-        executionTarget: expect.objectContaining({ kind: "remote", transport: "sandbox" }),
-        environmentName: "Managed sandbox",
-      });
-    });
-
-    it("fails closed when the policy is on and no managed sandbox environment exists", async () => {
-      mockEnvironmentService.getById.mockResolvedValue(localEnvironment);
-      mockInstanceSettingsService.getExperimental.mockResolvedValue({
-        enableManagedSandboxOnly: true,
-      });
-      mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue(null);
-      const app = await createApp();
-
-      const res = await request(app)
-        .post("/api/adapters/external_test/test-environment")
-        .send({ adapterConfig: {}, environmentId: localEnvironmentId });
-
-      expect(res.status, JSON.stringify(res.body)).toBe(200);
-      // No fall back to a host probe: the Test reports fail-closed.
-      expect(testEnvironmentSpy).not.toHaveBeenCalled();
-      expect(mockEnvironmentRuntime.acquireRunLease).not.toHaveBeenCalled();
-      expect(res.body.status).toBe("fail");
-      expect(res.body.checks).toEqual([
-        expect.objectContaining({ code: "managed_sandbox_unavailable", level: "error" }),
-      ]);
-    });
-
-    it("probes the local host when the managed-sandbox-only policy is off", async () => {
-      mockEnvironmentService.getById.mockResolvedValue(localEnvironment);
-      mockInstanceSettingsService.getExperimental.mockResolvedValue({
-        enableManagedSandboxOnly: false,
-      });
-      const app = await createApp();
-
-      const res = await request(app)
-        .post("/api/adapters/external_test/test-environment")
-        .send({ adapterConfig: {}, environmentId: localEnvironmentId });
-
-      expect(res.status, JSON.stringify(res.body)).toBe(200);
-      // Legacy behavior: a local environment probes the host with no redirect
-      // and no sandbox lease.
-      expect(mockEnvironmentService.findManagedSandboxEnvironment).not.toHaveBeenCalled();
-      expect(mockEnvironmentRuntime.acquireRunLease).not.toHaveBeenCalled();
-      expect(testEnvironmentSpy).toHaveBeenCalledTimes(1);
-      expect(testEnvironmentSpy.mock.calls[0]?.[0]?.executionTarget ?? null).toBeNull();
-    });
-  });
 });

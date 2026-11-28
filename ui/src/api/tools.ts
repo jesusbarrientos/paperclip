@@ -99,15 +99,20 @@ export type ToolGalleryResponse = {
   };
 };
 export type ToolMcpGatewaysResponse = { gateways: ToolMcpGatewayWithTokens[] };
-export type CloudConnectorEnrollmentStatus = {
+export type InstanceGitHubAppStatus = {
   configured: boolean;
-  status: "not_configured" | "unenrolled" | "pending" | "active" | "suspended" | "unverified";
-  brokerBaseUrl: string;
-  instanceId: string | null;
-  environment: "development" | "staging" | "production";
-  origins: string[];
-  verificationUrl?: string;
-  expiresAt?: string;
+  appSlug: string | null;
+  appUrl: string | null;
+  installationUrl: string | null;
+  ownerLogin: string | null;
+  registeredAt: string | null;
+  publicOrigin: string | null;
+  registrationBlockedReason: string | null;
+};
+export type InstanceGitHubAppRegistration = {
+  expiresAt: string;
+  registrationUrl: string;
+  manifest: Record<string, unknown>;
 };
 export type CreateGatewayTokenInput = Omit<CreateToolMcpGatewayToken, "expiresAt"> & {
   expiresAt?: string | Date | null;
@@ -284,10 +289,10 @@ export type ToolPolicyTestResponse = {
 };
 
 export const toolsApi = {
-  getCloudConnectorEnrollment: () =>
-    api.get<CloudConnectorEnrollmentStatus>("/tools/oauth/cloud-connector/enrollment"),
-  startCloudConnectorEnrollment: (label?: string, returnTo?: string) =>
-    api.post<CloudConnectorEnrollmentStatus>("/tools/oauth/cloud-connector/enrollment", { label, returnTo }),
+  // --- Instance GitHub App ---
+  getGitHubApp: () => api.get<InstanceGitHubAppStatus>("/tools/github-app"),
+  startGitHubAppRegistration: (input: { name: string; organization?: string }) =>
+    api.post<InstanceGitHubAppRegistration>("/tools/github-app/registration", input),
   // --- Applications ---
   listGallery: () =>
     api.get<ToolGalleryResponse>(`/tools/gallery`),
@@ -393,7 +398,7 @@ export const toolsApi = {
     connectionId: string,
     input: { subjectUserId: string; scopes?: string[]; returnTo?: string },
   ) =>
-    api.post<{ url: string; handoff?: ToolOAuthStartResult["handoff"] }>(
+    api.post<{ url: string }>(
       `/tools/connections/${connectionId}/start-authorization`,
       input,
     ),

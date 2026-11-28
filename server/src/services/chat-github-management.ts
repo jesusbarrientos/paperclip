@@ -468,16 +468,11 @@ export function githubChatManagementService(db: Db, fetchImpl = fetch) {
         const experimental = await settings.getExperimental();
         const environments = environmentService(db);
         const local = await environments.ensureLocalEnvironment();
-        const managed = experimental.enableManagedSandboxOnly
-          ? await environments.findManagedSandboxEnvironment()
-          : null;
         const selected = resolveExecutionWorkspaceEnvironmentId({
           agentDefaultEnvironmentId: agent.defaultEnvironmentId,
           instanceDefaultEnvironmentId:
             (await settings.get()).defaultEnvironmentId ?? null,
           localDefaultEnvironmentId: local.id,
-          managedSandboxOnly: experimental.enableManagedSandboxOnly,
-          managedSandboxEnvironmentId: managed?.id,
         });
         const environment = await environments.getById(selected.environmentId);
         const sandboxOk =

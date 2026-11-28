@@ -343,9 +343,7 @@ export {
   type ConnectionSetupState,
 } from "./connection-setup-state.js";
 export { APP_DEFINITIONS } from "./app-definitions.generated.js";
-export * from "./google-workspace-connectors.js";
 export * from "./github-connectors.js";
-export * from "./asana-connectors.js";
 export {
   BLOCKED_MCP_PROVIDERS,
   SELF_SERVE_MCP_CANDIDATES,
@@ -919,13 +917,9 @@ export type {
   AgentSkillEntry,
   AgentSkillSnapshot,
   AgentSkillSyncRequest,
-  InstanceExecutionMode,
   InstanceExperimentalSettings,
-  InstanceExperimentalSettingsWithManaged,
   InstanceGeneralSettings,
   InstanceSettings,
-  ManagedExperimentalFeatureKey,
-  ManagedSettingMetadata,
   BackupRetentionPolicy,
   Agent,
   AgentAccessState,
@@ -1770,7 +1764,6 @@ export {
   WEEKLY_RETENTION_PRESETS,
   MONTHLY_RETENTION_PRESETS,
   DEFAULT_BACKUP_RETENTION,
-  PAPERCLIP_CLOUD_MANAGED_BY,
 } from "./types/instance.js";
 
 export type {
@@ -1809,8 +1802,6 @@ export {
   patchInstanceGeneralSettingsSchema,
   type PatchInstanceGeneralSettings,
   instanceExperimentalSettingsSchema,
-  instanceExperimentalSettingsWithManagedSchema,
-  managedSettingMetadataSchema,
   patchInstanceExperimentalSettingsSchema,
   patchInstanceSettingsSchema,
   createSmokeRunSchema,
@@ -2119,8 +2110,6 @@ export {
   updateGoalSchema,
   type CreateGoal,
   type UpdateGoal,
-  applyOnboardingSeedSchema,
-  type ApplyOnboardingSeed,
   createApprovalSchema,
   upsertBudgetPolicySchema,
   resolveBudgetIncidentSchema,
@@ -2682,18 +2671,7 @@ export {
 } from "./validators/environment-custom-images.js";
 export * from "./validators/skill-policy.js";
 export * from "./validators/provider-trace.js";
-export {
-  FEATURE_TIERS,
-  INSTANCE_FEATURE_CATALOG,
-  INSTANCE_FEATURE_KEYS,
-  buildFeatureCatalogArtifact,
-  featureCatalogArtifactSchema,
-  renderFeatureCatalogArtifact,
-  type FeatureCatalogArtifact,
-  type FeatureCatalogEntry,
-  type FeatureTier,
-  type InstanceFeatureKey,
-} from "./feature-catalog.js";
+export { INSTANCE_FEATURE_KEYS, type InstanceFeatureKey } from "./feature-catalog.js";
 export {
   EXPERIMENTAL_SETTINGS_WILDCARD,
   HIDEABLE_COMPANY_PAGES,

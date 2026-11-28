@@ -1,11 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, FlaskConical, Lock, Play } from "lucide-react";
+import { AlertTriangle, FlaskConical, Play } from "lucide-react";
 import type {
-  InstanceExperimentalSettings,
-  InstanceExperimentalSettingsWithManaged,
+  InstanceExperimentalSettings as ExperimentalSettingsData,
   InstanceFeatureKey,
-  ManagedSettingMetadata,
   PatchInstanceExperimentalSettings,
 } from "@paperclipai/shared";
 import { experimentalSettingKey } from "@paperclipai/shared";
@@ -15,7 +13,6 @@ import { getWorktreeInstanceId, isWorktreeRuntime } from "../lib/worktree-brandi
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { queryKeys } from "../lib/queryKeys";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Link } from "@/lib/router";
@@ -34,7 +31,7 @@ type WorktreeRunExecutionDisplayState =
 function resolveWorktreeRunExecutionDisplayState(
   settings:
     | Pick<
-        InstanceExperimentalSettings,
+        ExperimentalSettingsData,
         | "enableWorktreeRunExecution"
         | "worktreeRunExecutionActivatedAt"
         | "worktreeRunExecutionActivationInstanceId"
@@ -60,15 +57,6 @@ function formatActivationTimestamp(iso: string): string {
 // PAP-11233: keep Conference Room code intact, but hide the user-facing opt-in for now.
 const SHOW_CONFERENCE_ROOM_EXPERIMENTAL_SETTING = false;
 
-function ManagedByCloudBadge() {
-  return (
-    <Badge variant="outline" className="text-muted-foreground">
-      <Lock aria-hidden="true" />
-      Managed by Paperclip Cloud
-    </Badge>
-  );
-}
-
 function ExperimentalToggleCard({
   title,
   description,
@@ -77,7 +65,6 @@ function ExperimentalToggleCard({
   onCheckedChange,
   disabled,
   settingKey,
-  managed,
   ariaLabel,
 }: {
   title: string;
@@ -88,11 +75,9 @@ function ExperimentalToggleCard({
   disabled: boolean;
   /** Flag key backing this card; operator-hidden keys render nothing. */
   settingKey: InstanceFeatureKey;
-  managed?: ManagedSettingMetadata;
   ariaLabel: string;
 }) {
   const { hidden: hiddenSettings } = useHiddenSettings();
-  const isManaged = managed?.managed === true;
   if (hiddenSettings.has(experimentalSettingKey(settingKey))) return null;
   return (
     <Card className="block bg-transparent p-5">
@@ -100,18 +85,14 @@ function ExperimentalToggleCard({
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold">{title}</h3>
-            {isManaged ? <ManagedByCloudBadge /> : null}
           </div>
           <p className="max-w-2xl text-sm text-muted-foreground">{description}</p>
           {footnote ? <p className="max-w-2xl text-xs text-muted-foreground">{footnote}</p> : null}
         </div>
         <ToggleSwitch
           checked={checked}
-          onCheckedChange={(next) => {
-            if (isManaged) return;
-            onCheckedChange(next);
-          }}
-          disabled={disabled || isManaged}
+          onCheckedChange={onCheckedChange}
+          disabled={disabled}
           aria-label={ariaLabel}
         />
       </div>
@@ -138,20 +119,20 @@ export function InstanceExperimentalSettings() {
   });
 
   const toggleMutation = useMutation<
-    InstanceExperimentalSettingsWithManaged,
+    ExperimentalSettingsData,
     Error,
     PatchInstanceExperimentalSettings,
-    { previousSettings?: InstanceExperimentalSettingsWithManaged }
+    { previousSettings?: ExperimentalSettingsData }
   >({
     mutationFn: async (patch: PatchInstanceExperimentalSettings) =>
       instanceSettingsApi.updateExperimental(patch),
     onMutate: async (patch) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.instance.experimentalSettings });
-      const previousSettings = queryClient.getQueryData<InstanceExperimentalSettingsWithManaged>(
+      const previousSettings = queryClient.getQueryData<ExperimentalSettingsData>(
         queryKeys.instance.experimentalSettings,
       );
       if (previousSettings) {
-        queryClient.setQueryData<InstanceExperimentalSettingsWithManaged>(
+        queryClient.setQueryData<ExperimentalSettingsData>(
           queryKeys.instance.experimentalSettings,
           { ...previousSettings, ...patch },
         );
@@ -192,12 +173,7 @@ export function InstanceExperimentalSettings() {
   }
 
   const inWorktree = isWorktreeRuntime();
-  // Present only on cloud-managed instances: keys the managed overlay controls
-  // render locked with the "Managed by Paperclip Cloud" badge. Self-hosted
-  // responses carry no `managedKeys`, so every card stays editable.
-  const managedKeys = experimentalQuery.data?.managedKeys ?? {};
   const enableWorktreeRunExecution = experimentalQuery.data?.enableWorktreeRunExecution === true;
-  const worktreeRunExecutionManaged = managedKeys.enableWorktreeRunExecution?.managed === true;
   const worktreeRunExecutionState = resolveWorktreeRunExecutionDisplayState(
     experimentalQuery.data,
     getWorktreeInstanceId(),
@@ -205,7 +181,6 @@ export function InstanceExperimentalSettings() {
   const enableEnvironments = experimentalQuery.data?.enableEnvironments === true;
   const enableNativeRunner = experimentalQuery.data?.enableNativeRunner === true;
   const enableChatConnectors = experimentalQuery.data?.enableChatConnectors === true;
-  const enableManagedSandboxOnly = experimentalQuery.data?.enableManagedSandboxOnly === true;
   const enableIsolatedWorkspaces = experimentalQuery.data?.enableIsolatedWorkspaces === true;
   const enableIsolatedWorkspacesByDefault =
     experimentalQuery.data?.enableIsolatedWorkspacesByDefault === true;
@@ -223,10 +198,6 @@ export function InstanceExperimentalSettings() {
   const enableBetaSkills = experimentalQuery.data?.enableBetaSkills === true;
   const enableSummaries = experimentalQuery.data?.enableSummaries === true;
   const enableStatusCards = experimentalQuery.data?.enableStatusCards === true;
-  const summariesManaged = managedKeys.enableSummaries?.managed === true;
-  const statusCardsManaged = managedKeys.enableStatusCards?.managed === true;
-  const statusCardsBlockedByManagedSummaries = summariesManaged && !enableSummaries;
-  const summariesRequiredByManagedStatusCards = statusCardsManaged && enableStatusCards;
   const enableDecisions = experimentalQuery.data?.enableDecisions === true;
   const enableGoalsSidebarLink = experimentalQuery.data?.enableGoalsSidebarLink === true;
   const enableCases = experimentalQuery.data?.enableCases === true;
@@ -243,7 +214,6 @@ export function InstanceExperimentalSettings() {
   const showWorktreeRunExecution = inWorktree && isVisible("enableWorktreeRunExecution");
   const showDeveloperSection = showWorktreeRunExecution || ([
     "autoRestartDevServerWhenIdle",
-    "enableManagedSandboxOnly",
     "enablePaperclipDeveloperMode",
     "enableServerInfoDebugView",
     "enableSmokeLab",
@@ -302,7 +272,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableAgentChat: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableAgentChat"
-          managed={managedKeys.enableAgentChat}
           ariaLabel="Toggle agent chat experimental setting"
         />
 
@@ -314,7 +283,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enablePublicMcp: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enablePublicMcp"
-          managed={managedKeys.enablePublicMcp}
           ariaLabel="Toggle assistant connections experimental setting"
         />
 
@@ -325,7 +293,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableBetaSkills: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableBetaSkills"
-          managed={managedKeys.enableBetaSkills}
           ariaLabel="Toggle beta skills experimental setting"
         />
 
@@ -336,7 +303,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableBuiltInAgents: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableBuiltInAgents"
-          managed={managedKeys.enableBuiltInAgents}
           ariaLabel="Toggle built-in agents experimental setting"
         />
 
@@ -348,7 +314,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableCases: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableCases"
-          managed={managedKeys.enableCases}
           ariaLabel="Toggle cases experimental setting"
         />
 
@@ -360,7 +325,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableChatConnectors: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableChatConnectors"
-          managed={managedKeys.enableChatConnectors}
           ariaLabel="Toggle chat connectors experimental setting"
         />
 
@@ -372,7 +336,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableCombinedInboxTasks: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableCombinedInboxTasks"
-          managed={managedKeys.enableCombinedInboxTasks}
           ariaLabel="Toggle combined inbox and task list experimental setting"
         />
 
@@ -384,7 +347,6 @@ export function InstanceExperimentalSettings() {
             onCheckedChange={(checked) => toggleMutation.mutate({ enableConferenceRoomChat: checked })}
             disabled={toggleMutation.isPending}
             settingKey="enableConferenceRoomChat"
-            managed={managedKeys.enableConferenceRoomChat}
             ariaLabel="Toggle conference room chat experimental setting"
           />
         ) : null}
@@ -396,7 +358,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableDecisions: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableDecisions"
-          managed={managedKeys.enableDecisions}
           ariaLabel="Toggle decisions experimental setting"
         />
 
@@ -407,7 +368,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableEnvironments: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableEnvironments"
-          managed={managedKeys.enableEnvironments}
           ariaLabel="Toggle environments experimental setting"
         />
 
@@ -418,7 +378,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableExternalObjects: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableExternalObjects"
-          managed={managedKeys.enableExternalObjects}
           ariaLabel="Toggle external objects experimental setting"
         />
 
@@ -429,7 +388,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableIsolatedWorkspaces: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableIsolatedWorkspaces"
-          managed={managedKeys.enableIsolatedWorkspaces}
           ariaLabel="Toggle isolated workspaces experimental setting"
         />
 
@@ -440,7 +398,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableExperimentalFileViewer: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableExperimentalFileViewer"
-          managed={managedKeys.enableExperimentalFileViewer}
           ariaLabel="Toggle experimental file viewer setting"
         />
 
@@ -453,7 +410,6 @@ export function InstanceExperimentalSettings() {
           }
           disabled={toggleMutation.isPending}
           settingKey="enableFirstTaskPlanProposal"
-          managed={managedKeys.enableFirstTaskPlanProposal}
           ariaLabel="Toggle first task plan proposal experimental setting"
         />
 
@@ -465,7 +421,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableMemoryConnectors: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableMemoryConnectors"
-          managed={managedKeys.enableMemoryConnectors}
           ariaLabel="Toggle memory connectors experimental setting"
         />
 
@@ -478,7 +433,6 @@ export function InstanceExperimentalSettings() {
           }
           disabled={toggleMutation.isPending}
           settingKey="enableNativeRunner"
-          managed={managedKeys.enableNativeRunner}
           ariaLabel="Toggle Paperclip Runner experimental setting"
         />
 
@@ -491,7 +445,6 @@ export function InstanceExperimentalSettings() {
           }
           disabled={toggleMutation.isPending}
           settingKey="enableSimplifiedEnglishInteractions"
-          managed={managedKeys.enableSimplifiedEnglishInteractions}
           ariaLabel="Toggle simplified english interactions experimental setting"
         />
 
@@ -507,9 +460,8 @@ export function InstanceExperimentalSettings() {
                 : { enableStatusCards: false },
             )
           }
-          disabled={toggleMutation.isPending || statusCardsBlockedByManagedSummaries}
+          disabled={toggleMutation.isPending}
           settingKey="enableStatusCards"
-          managed={managedKeys.enableStatusCards}
           ariaLabel="Toggle status cards experimental setting"
         />
 
@@ -521,7 +473,6 @@ export function InstanceExperimentalSettings() {
           onCheckedChange={(checked) => toggleMutation.mutate({ enableStreamlinedUi: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableStreamlinedUi"
-          managed={managedKeys.enableStreamlinedUi}
           ariaLabel="Toggle Streamlined UI experimental setting"
         />
 
@@ -537,9 +488,8 @@ export function InstanceExperimentalSettings() {
                 : { enableSummaries: false, enableStatusCards: false },
             )
           }
-          disabled={toggleMutation.isPending || summariesRequiredByManagedStatusCards}
+          disabled={toggleMutation.isPending}
           settingKey="enableSummaries"
-          managed={managedKeys.enableSummaries}
           ariaLabel="Toggle summaries experimental setting"
         />
 
@@ -553,7 +503,6 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="enableIsolatedWorkspacesByDefault"
-            managed={managedKeys.enableIsolatedWorkspacesByDefault}
             ariaLabel="Toggle isolated workspaces by default experimental setting"
           />
         )}
@@ -579,21 +528,7 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="autoRestartDevServerWhenIdle"
-            managed={managedKeys.autoRestartDevServerWhenIdle}
             ariaLabel="Toggle guarded dev-server auto-restart"
-          />
-
-          <ExperimentalToggleCard
-            title="Managed Environment Only"
-            description="Hide the local environment and run all agents in the platform-managed environment."
-            checked={enableManagedSandboxOnly}
-            onCheckedChange={(checked) =>
-              toggleMutation.mutate({ enableManagedSandboxOnly: checked })
-            }
-            disabled={toggleMutation.isPending}
-            settingKey="enableManagedSandboxOnly"
-            managed={managedKeys.enableManagedSandboxOnly}
-            ariaLabel="Toggle managed environment only experimental setting"
           />
 
           <ExperimentalToggleCard
@@ -605,7 +540,6 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="enablePaperclipDeveloperMode"
-            managed={managedKeys.enablePaperclipDeveloperMode}
             ariaLabel="Toggle Paperclip developer mode experimental setting"
           />
 
@@ -616,7 +550,6 @@ export function InstanceExperimentalSettings() {
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-sm font-semibold">Run tasks in this worktree</h3>
-                      {worktreeRunExecutionManaged ? <ManagedByCloudBadge /> : null}
                     </div>
                     <p className="max-w-2xl text-sm text-muted-foreground">
                       This is an isolated git-worktree preview instance. Turn this on to let the scheduler execute runs
@@ -627,10 +560,9 @@ export function InstanceExperimentalSettings() {
                   <ToggleSwitch
                     checked={enableWorktreeRunExecution}
                     onCheckedChange={(checked) => {
-                      if (worktreeRunExecutionManaged) return;
                       toggleMutation.mutate({ enableWorktreeRunExecution: checked });
                     }}
-                    disabled={toggleMutation.isPending || worktreeRunExecutionManaged}
+                    disabled={toggleMutation.isPending}
                     aria-label="Toggle worktree run execution setting"
                   />
                 </div>
@@ -675,7 +607,6 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="enableServerInfoDebugView"
-            managed={managedKeys.enableServerInfoDebugView}
             ariaLabel="Toggle server info debug view experimental setting"
           />
 
@@ -686,7 +617,6 @@ export function InstanceExperimentalSettings() {
             onCheckedChange={(checked) => toggleMutation.mutate({ enableSmokeLab: checked })}
             disabled={toggleMutation.isPending}
             settingKey="enableSmokeLab"
-            managed={managedKeys.enableSmokeLab}
             ariaLabel="Toggle smoke lab experimental setting"
           />
 
@@ -699,7 +629,6 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="enableIssuePlanDecompositions"
-            managed={managedKeys.enableIssuePlanDecompositions}
             ariaLabel="Toggle task plan decomposition panel experimental setting"
           />
         </section>
@@ -724,7 +653,6 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="enableClassicTaskInterface"
-            managed={managedKeys.enableClassicTaskInterface}
             ariaLabel="Toggle classic task interface experimental setting"
           />
 
@@ -737,7 +665,6 @@ export function InstanceExperimentalSettings() {
             }
             disabled={toggleMutation.isPending}
             settingKey="enableGoalsSidebarLink"
-            managed={managedKeys.enableGoalsSidebarLink}
             ariaLabel="Toggle goals sidebar link experimental setting"
           />
         </section>

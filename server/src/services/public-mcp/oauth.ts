@@ -170,7 +170,7 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
   }
 
   async function consentContext(actor: Request["actor"]) {
-    const signedIn = actor.type === "board" && !!actor.userId && ["session", "cloud_tenant"].includes(actor.source ?? "");
+    const signedIn = actor.type === "board" && !!actor.userId && actor.source === "session";
     const access = signedIn ? await boardAuth.resolveBoardAccess(actor.userId!) : null;
     const available = access?.user && access.memberships.length ? await db.select({ id: organizations.id, name: organizations.name, status: organizations.status, logoAssetId: organizations.logoAssetId })
       .from(organizations).limit(1) : [];
@@ -182,7 +182,7 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
   }
 
   async function approveGrant(tx: Db, actor: Request["actor"], request: { clientId: string; resource: string; scopes: string[] }, input: { allowWrites: boolean }) {
-    if (actor.type !== "board" || !actor.userId || !["session", "cloud_tenant"].includes(actor.source ?? "")) throw new McpOAuthError("access_denied", "Sign in to approve an assistant connection.", 401);
+    if (actor.type !== "board" || !actor.userId || actor.source !== "session") throw new McpOAuthError("access_denied", "Sign in to approve an assistant connection.", 401);
     const access = await boardAuth.resolveBoardAccess(actor.userId);
     const membership = access.memberships.find(m => m.status === "active");
     if (!access.user || !membership) throw new McpOAuthError("access_denied", "You are not an active member of this organization.", 403);
@@ -258,12 +258,12 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
       if (!row) throw new McpOAuthError("invalid_request", "This code is expired, already decided, or invalid. Start a new connection from your assistant.", 404);
       return { id: row.request.id, clientName: row.client.name, redirectOrigin: "", clientOrigin: row.client.id.startsWith("https://") ? new URL(row.client.id).origin : null,
         requestedWrite: row.request.scopes.includes("paperclip:write"), offlineAccess: row.request.scopes.includes("offline_access"),
-        setupUrl: null, ...await consentContext(actor) };
+        ...await consentContext(actor) };
     },
     async consentDevice(userCode: string, actor: Request["actor"], input: { decision: "approve" | "deny";
  allowWrites: boolean }) {
       await assertEnabled();
-      if (actor.type !== "board" || !actor.userId || !["session", "cloud_tenant"].includes(actor.source ?? "")) throw new McpOAuthError("access_denied", "Sign in to approve a connection.", 401);
+      if (actor.type !== "board" || !actor.userId || actor.source !== "session") throw new McpOAuthError("access_denied", "Sign in to approve a connection.", 401);
       return db.transaction(async tx => {
         const [row] = await tx.select().from(mcpOauthDeviceRequests).where(eq(mcpOauthDeviceRequests.userCodeHash, deviceHash(userCode))).for("update");
         if (!row || row.status !== "pending" || row.expiresAt <= new Date()) throw invalidGrant();
@@ -320,7 +320,7 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
       });
       return config.origin + "/mcp-connect/" + id;
     },
-    async describeRequest(id: string, actor: Request["actor"], setupUrl: string | null): Promise<McpConnectionRequest> {
+    async describeRequest(id: string, actor: Request["actor"]): Promise<McpConnectionRequest> {
       await assertEnabled();
       const [row] = await db.select({ request: mcpOauthRequests, client: mcpOauthClients })
         .from(mcpOauthRequests).innerJoin(mcpOauthClients, eq(mcpOauthClients.id, mcpOauthRequests.clientId))
@@ -330,13 +330,13 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
         id, clientName: row.client.name, redirectOrigin: new URL(row.request.redirectUri).origin,
         clientOrigin: row.client.id.startsWith("https://") ? new URL(row.client.id).origin : null,
         requestedWrite: row.request.scopes.includes("paperclip:write"), offlineAccess: row.request.scopes.includes("offline_access"),
-        ...await consentContext(actor), setupUrl,
+        ...await consentContext(actor),
       };
     },
     async consent(id: string, actor: Request["actor"], input: { decision: "approve" | "deny";
  allowWrites: boolean }) {
       await assertEnabled();
-      if (actor.type !== "board" || !actor.userId || !["session", "cloud_tenant"].includes(actor.source ?? "")) {
+      if (actor.type !== "board" || !actor.userId || actor.source !== "session") {
         throw new McpOAuthError("access_denied", "Sign in to approve an assistant connection.", 401);
       }
       const access = await boardAuth.resolveBoardAccess(actor.userId);

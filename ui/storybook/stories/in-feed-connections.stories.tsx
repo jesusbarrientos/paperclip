@@ -56,7 +56,7 @@ const meta: Meta = {
         if (url.pathname.endsWith("/environments")) return Response.json([{ id: "local-env", name: "Local", driver: "local", status: "active", config: {}, isDefault: true }]);
         if (url.pathname.endsWith("/environments/capabilities")) return Response.json({ sandboxProviders: {} });
         if (url.pathname === "/api/instance/settings") return Response.json({ defaultEnvironmentId: "local-env" });
-        if (url.pathname === "/api/instance/settings/general") return Response.json({ executionMode: "any" });
+        if (url.pathname === "/api/instance/settings/general") return Response.json({});
         if (url.pathname === "/api/instance/settings/experimental") return Response.json({});
         if (url.pathname === "/api/health") return Response.json({ deploymentMode: "local_trusted", localAiLoginSupported: true });
         if (url.pathname.endsWith("/ai-connections/local/attempts")) return Response.json({ sessionId: "storybook-login", command: "codex login", expiresAt: "2099-01-01T00:00:00Z" });

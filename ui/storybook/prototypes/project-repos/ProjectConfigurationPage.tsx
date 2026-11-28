@@ -44,7 +44,7 @@ function ReferenceSidebar() {
 export function ProjectConfigurationPrototype(props: PrototypeProps) {
   const client = useMemo(() => {
     const c = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, refetchOnMount: false } } });
-    c.setQueryData(queryKeys.instance.experimentalSettings, { enableManagedSandboxOnly: true, enableIsolatedWorkspaces: false, enableEnvironments: false });
+    c.setQueryData(queryKeys.instance.experimentalSettings, { enableIsolatedWorkspaces: false, enableEnvironments: false });
     c.setQueryData(queryKeys.goals.list(), []);
     c.setQueryData(queryKeys.secrets.list(), []);
     c.setQueryData(queryKeys.secrets.userDefinitions(), []);

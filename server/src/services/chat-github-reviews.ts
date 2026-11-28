@@ -2,7 +2,7 @@ import {
   GitHubPublicationLeaseLost,
   withGitHubPublicationLease,
 } from "./chat-github-publication-lease.js";
-import { runtimePublicOrigin } from "./cloud-runtime-identity.js";
+import { configuredPublicOrigin } from "./public-origin.js";
 import { projectSafeChatPublicationText } from "./chat-publication-projection.js";
 import { githubReviewCheckService } from "./chat-github-checks.js";
 import { createHash } from "node:crypto";
@@ -1110,7 +1110,7 @@ export function githubChatReviewService(db: Db, fetchImpl = fetch) {
               assessment,
               review.policySnapshot.ratingThreshold,
             );
-            const origin = runtimePublicOrigin();
+            const origin = configuredPublicOrigin();
             const [company] = await db
               .select({ prefix: organizations.issuePrefix })
               .from(organizations);

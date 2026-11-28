@@ -10,8 +10,7 @@ import { aiConnectionsApi } from "@/api/ai-connections";
 import { environmentsApi } from "@/api/environments";
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
-import { resolveAdapterTestEnvironmentId, resolveLocalDefaultEnvironmentId, resolveManagedSandboxEnvironmentId } from "@/lib/adapter-test-environment";
-import { resolveForcedKubernetesEnvironment } from "@/lib/forced-kubernetes-environment";
+import { resolveAdapterTestEnvironmentId, resolveLocalDefaultEnvironmentId } from "@/lib/adapter-test-environment";
 
 type Props = {
   provider: AiProvider;
@@ -42,21 +41,11 @@ function SubscriptionConnectionStep({ provider, initialMethod, fixedMethod, conn
   const envs = useQuery({ queryKey: queryKeys.environments.list(), queryFn: () => environmentsApi.list() });
   const caps = useQuery({ queryKey: queryKeys.environments.capabilities(), queryFn: () => environmentsApi.capabilities() });
   const settings = useQuery({ queryKey: queryKeys.instance.settings, queryFn: instanceSettingsApi.get });
-  const experimental = useQuery({ queryKey: queryKeys.instance.experimentalSettings, queryFn: instanceSettingsApi.getExperimental });
-  const general = useQuery({ queryKey: queryKeys.instance.generalSettings, queryFn: instanceSettingsApi.getGeneral });
-  const forced = resolveForcedKubernetesEnvironment(general.data?.executionMode, envs.data ?? []);
-  let environmentId: string | null = null;
-  let environmentError: string | undefined;
-  try {
-    environmentId = forced.forced ? forced.kubernetesEnvironment?.id ?? null : resolveAdapterTestEnvironmentId({
-      agentDefaultEnvironmentId: suppliedEnvironmentId ?? chosenEnvironment,
-      instanceDefaultEnvironmentId: settings.data?.defaultEnvironmentId,
-      localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(envs.data),
-      managedSandboxOnly: experimental.data?.enableManagedSandboxOnly,
-      managedSandboxEnvironmentId: resolveManagedSandboxEnvironmentId(envs.data),
-      visibleEnvironmentIds: envs.data?.map((env) => env.id),
-    });
-  } catch (error) { environmentError = error instanceof Error ? error.message : "Could not resolve the sign-in environment."; }
+  let environmentId: string | null = resolveAdapterTestEnvironmentId({
+    agentDefaultEnvironmentId: suppliedEnvironmentId ?? chosenEnvironment,
+    instanceDefaultEnvironmentId: settings.data?.defaultEnvironmentId,
+    localDefaultEnvironmentId: resolveLocalDefaultEnvironmentId(envs.data),
+  });
   const loginEnvironments = (envs.data ?? []).filter((env) =>
     env.status === "active" && (env.driver === "local" || (env.driver === "sandbox" &&
     typeof env.config.provider === "string" &&
@@ -64,19 +53,19 @@ function SubscriptionConnectionStep({ provider, initialMethod, fixedMethod, conn
   );
   // Signing in may use a different environment from later agent execution.
   // Prefer a supported login environment without changing any agent routing.
-  if (!forced.forced && !suppliedEnvironmentId && !chosenEnvironment &&
+  if (!suppliedEnvironmentId && !chosenEnvironment &&
       !loginEnvironments.some((env) => env.id === environmentId)) {
     environmentId = loginEnvironments[0]?.id ?? null;
   }
   const environment = envs.data?.find((env) => env.id === environmentId);
   const sandboxProvider = typeof environment?.config.provider === "string" ? environment.config.provider : "";
   const canLogin = environment?.driver === "sandbox" && caps.data?.sandboxProviders?.[sandboxProvider]?.supportsLoginPty === true;
-  const loading = [envs, caps, settings, experimental, general].some((query) => query.isPending);
-  const error = environmentError ?? [envs, caps, settings, experimental, general].find((query) => query.error)?.error?.message;
+  const loading = [envs, caps, settings].some((query) => query.isPending);
+  const error = [envs, caps, settings].find((query) => query.error)?.error?.message;
   const intent: AiConnectionLoginIntent = { provider, method: "subscription", name, ownership, agentIds, allAgents, connectionId };
   return <div className="mx-auto w-full min-w-0 max-w-xl space-y-6">
     {!hideName && <label className="block space-y-2 text-sm">Connection name<Input value={name} onChange={(event) => setName(event.target.value)} disabled={Boolean(connectionId)} /></label>}
-    {!suppliedEnvironmentId && !forced.forced && loginEnvironments.length > 1 && <Select value={environmentId ?? ""} onValueChange={setChosenEnvironment}>
+    {!suppliedEnvironmentId && loginEnvironments.length > 1 && <Select value={environmentId ?? ""} onValueChange={setChosenEnvironment}>
       <SelectTrigger aria-label="Sign-in environment"><SelectValue placeholder="Sign-in environment" /></SelectTrigger>
       <SelectContent>{loginEnvironments.map((env) => <SelectItem key={env.id} value={env.id}>{env.name}</SelectItem>)}</SelectContent>
     </Select>}

@@ -22,7 +22,7 @@ import { toolAccessService } from "./tool-access.js";
  * github.com over HTTPS without ever placing the token in argv, URLs, or on disk.
  *
  * The provider factory is deliberately the single seam for future credential sources (for
- * example a brokered GitHub connection): swap the factory, keep every call site unchanged.
+ * example the instance GitHub App connection): swap the factory, keep every call site unchanged.
  */
 
 /** Company-secret names probed for a GitHub token, in priority order. */
@@ -332,6 +332,15 @@ export async function resolveManagedGitHubIdentitySelection(
     inArray(connectionGrants.connectionId, [...eligibleConnectionIds]),
     or(eq(connectionGrants.kind, "agent"), eq(connectionGrants.kind, "user")),
   ));
+  // A GitHub connection is "configured" only when some grant can actually provide
+  // a managed identity (an OAuth access token plus the installation/repository
+  // snapshot). Legacy rows or connections created from a generic GitHub MCP URL
+  // must neither switch off the host-credential fallback nor fail with an
+  // incomplete-identity error.
+  const canProvideManagedIdentity = (grant: typeof connectionGrants.$inferSelect) =>
+    Boolean(grant.providerTenant?.github)
+    && grant.credentialSecretRefs.some((ref) => ref.configPath === "oauth.access_token");
+  if (!grants.some(canProvideManagedIdentity)) return { configured: false };
   const dedicated = context.agentId
     ? grants.filter((grant) => grant.kind === "agent" && grant.subjectAgentId === context.agentId)
     : [];

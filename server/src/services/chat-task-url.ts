@@ -1,5 +1,4 @@
 import { readConfigFile } from "../config-file.js";
-import { runtimeCanonicalOrigin } from "./cloud-runtime-identity.js";
 import { sanitizeExternalChatUrl } from "./chat-publication-projection.js";
 
 /** Omit unusable board links without weakening external publication safety. */
@@ -19,10 +18,9 @@ export function safeChatTaskUrl(
   }
 }
 
-/** Resolve at use time so a claimed Cloud instance never advertises its pool URL. */
+/** Resolve at use time so configuration changes apply without a restart. */
 export function publicChatTaskUrl(issueId: string): string | null {
   const configured =
-    runtimeCanonicalOrigin() ||
     process.env.PAPERCLIP_AUTH_PUBLIC_BASE_URL?.trim() ||
     process.env.BETTER_AUTH_URL?.trim() ||
     process.env.BETTER_AUTH_BASE_URL?.trim() ||

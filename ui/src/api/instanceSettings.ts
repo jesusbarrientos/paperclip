@@ -1,5 +1,5 @@
 import type {
-  InstanceExperimentalSettingsWithManaged,
+  InstanceExperimentalSettings,
   InstanceGeneralSettings,
   InstanceSettings,
   PatchInstanceSettings,
@@ -18,7 +18,7 @@ export const instanceSettingsApi = {
   updateGeneral: (patch: PatchInstanceGeneralSettings) =>
     api.patch<InstanceGeneralSettings>("/instance/settings/general", patch),
   getExperimental: () =>
-    api.get<InstanceExperimentalSettingsWithManaged>("/instance/settings/experimental"),
+    api.get<InstanceExperimentalSettings>("/instance/settings/experimental"),
   updateExperimental: (patch: PatchInstanceExperimentalSettings) =>
-    api.patch<InstanceExperimentalSettingsWithManaged>("/instance/settings/experimental", patch),
+    api.patch<InstanceExperimentalSettings>("/instance/settings/experimental", patch),
 };

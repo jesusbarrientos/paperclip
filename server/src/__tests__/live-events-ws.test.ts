@@ -121,29 +121,6 @@ describe("setupLiveEventsWebSocketServer", () => {
     expect(socket.listenerCount("finish")).toBe(0);
   });
 
-  it("authorizes a cloud-proxied browser", async () => {
-    const server = new EventEmitter();
-    const resolveSessionFromHeaders = vi.fn(async () => null);
-    const socket = new FakeUpgradeSocket();
-    setupLiveEventsWebSocketServer(server as never, {} as never, {
-      deploymentMode: "authenticated",
-      resolveSessionFromHeaders,
-      resolveCloudActor: async () => {
-        // Stop before the ws handshake writes to the fake socket; the
-        // assertion is that authorization passed without any rejection.
-        socket.writable = false;
-        return { userId: "cloud-user-1" };
-      },
-    });
-
-    server.emit("upgrade", createUpgradeRequest(), socket as unknown as Duplex, Buffer.alloc(0));
-    await flushPromises();
-    await flushPromises();
-
-    expect(socket.endedChunks).toEqual([]);
-    expect(resolveSessionFromHeaders).not.toHaveBeenCalled();
-  });
-
   it("falls through to session auth when no cloud actor resolves", async () => {
     const server = new EventEmitter();
     const resolveSessionFromHeaders = vi.fn(async () => null);

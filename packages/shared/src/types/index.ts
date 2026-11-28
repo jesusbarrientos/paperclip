@@ -100,13 +100,9 @@ export type {
   FeedbackTraceBundle,
 } from "./feedback.js";
 export type {
-  InstanceExecutionMode,
   InstanceExperimentalSettings,
-  InstanceExperimentalSettingsWithManaged,
   InstanceGeneralSettings,
   InstanceSettings,
-  ManagedExperimentalFeatureKey,
-  ManagedSettingMetadata,
   BackupRetentionPolicy,
 } from "./instance.js";
 export type {
@@ -129,7 +125,6 @@ export {
   WEEKLY_RETENTION_PRESETS,
   MONTHLY_RETENTION_PRESETS,
   DEFAULT_BACKUP_RETENTION,
-  PAPERCLIP_CLOUD_MANAGED_BY,
 } from "./instance.js";
 export {
   TRUST_PRESETS,

@@ -192,14 +192,11 @@ export function Layout() {
   useEffect(() => {
     if (organizationLoading || onboardingTriggered.current) return;
     if (health?.deploymentMode === "authenticated") return;
-    // Cloud provisions the organization for a stack, and POST /organization is
-    // a 403 floor there — auto-opening the wizard could only dead-end.
-    if (health?.cloud) return;
     if (!organization) {
       onboardingTriggered.current = true;
       openOnboarding();
     }
-  }, [organization, organizationLoading, openOnboarding, health?.cloud, health?.deploymentMode]);
+  }, [organization, organizationLoading, openOnboarding, health?.deploymentMode]);
 
   const togglePanel = togglePanelVisible;
   const openSearch = useCallback(() => {

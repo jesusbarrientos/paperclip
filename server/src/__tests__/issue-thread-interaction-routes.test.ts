@@ -832,7 +832,7 @@ describe("issue thread interaction routes", () => {
       addresseeUserId: "paperclip-id:chat-owner", continuationPolicy: "wake_assignee",
       payload: { version: 1, questions: [] },
     });
-    const app = await createApp({ type: "board", userId, source: "cloud_tenant", memberships: [{ membershipRole: "member", status: "active" }] });
+    const app = await createApp({ type: "board", userId, source: "session", memberships: [{ membershipRole: "member", status: "active" }] });
     const response = await request(app).post(`/api/issues/${ISSUE_ID}/interactions/interaction-2/respond`)
       .send({ answers: [{ questionId: "scope", optionIds: ["phase-1"] }] });
     if (userId === "paperclip-id:chat-owner") {

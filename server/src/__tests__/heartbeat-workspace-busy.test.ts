@@ -421,34 +421,6 @@ describeEmbeddedPostgres("shared-workspace run serialization", () => {
     expect(executedRunIds).not.toContain(run!.id);
   });
 
-  it("auto defers when instance policy forces Kubernetes", async () => {
-    const fixture = await seedWorkspaceFixture({
-      issueWorkspaceSettings: { sharedWorkspaceConcurrency: "auto" },
-      agentEnvironmentDriver: "local",
-    });
-    await db.insert(environments).values({
-      id: randomUUID(),
-      name: `Managed Kubernetes ${fixture.companyId}`,
-      driver: "sandbox",
-      status: "active",
-      config: { provider: "kubernetes" },
-      metadata: { managedKubernetesSandbox: true },
-    });
-    await instanceSettingsService(db).updateGeneral({ executionMode: "kubernetes" });
-
-    const run = await heartbeat.invoke(
-      fixture.agentId,
-      "assignment",
-      { issueId: fixture.issueId, wakeReason: "issue_assigned" },
-      "system",
-    );
-    expect(run).not.toBeNull();
-
-    const finishedRun = await waitForRunToLeaveActiveStates(run!.id);
-    expect(finishedRun?.errorCode).toBe(WORKSPACE_BUSY_ERROR_CODE);
-    expect(executedRunIds).not.toContain(run!.id);
-  });
-
   it.each([
     { driver: "local", policySource: "issue" },
     { driver: "local", policySource: "project" },

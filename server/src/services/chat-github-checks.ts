@@ -16,7 +16,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import type { GitHubReviewEventContext } from "@paperclipai/shared";
-import { runtimePublicOrigin } from "./cloud-runtime-identity.js";
+import { configuredPublicOrigin } from "./public-origin.js";
 import {
   githubBotRepositoryToken,
   githubBotRequest,
@@ -291,7 +291,7 @@ export function githubReviewCheckService(db: Db, fetchImpl = fetch) {
             return;
           }
           if (fresh.result?.state !== state) {
-            const origin = runtimePublicOrigin();
+            const origin = configuredPublicOrigin();
             const detailsPath = review
               ? `issues/${review.issueId}`
               : `apps/chat/${source.endpoint.id}/reviews`;

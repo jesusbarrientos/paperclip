@@ -769,8 +769,8 @@ function runningImportJobFromError(err: unknown): OrganizationImportJobAccepted 
  * - `completed` carries the full import result and drives the activation path.
  * - `completed-expired` is a *server-confirmed* success whose full result we
  *   can no longer read: the server reported the job `succeeded` but retained
- *   only its compact summary — a cloud tenant job, or a board job whose full
- *   in-memory result aged out. The company id lets the page still navigate to
+ *   only its compact summary — a board job whose full in-memory result
+ *   aged out. The company id lets the page still navigate to
  *   the imported company. This is never a failure: the server confirmed the
  *   import succeeded before we stopped being able to read the full result.
  */
@@ -825,8 +825,7 @@ async function watchImportJob(
       clearStoredImportJob(storageKey);
       if (!job.importResult) {
         // The server confirmed success but retained only the compact summary
-        // (a cloud tenant job, or a board job whose full result aged out of
-        // memory). Still a success.
+        // (a board job whose full result aged out of memory). Still a success.
         return { status: "completed-expired" };
       }
       return { status: "completed", result: job.importResult };

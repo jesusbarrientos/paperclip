@@ -362,9 +362,9 @@ describeEmbeddedPostgres("connectionIntentService", () => {
       expect.objectContaining({
         methods: [
           expect.objectContaining({
-            key: "mcp-key",
-            label: "Personal access token (advanced)",
-            auth: "api_key",
+            key: "instance-app",
+            label: "Connect GitHub",
+            auth: "oauth",
           }),
         ],
       }),
@@ -381,9 +381,9 @@ describeEmbeddedPostgres("connectionIntentService", () => {
     const setup = await service.setupOptions(request.interactionId!);
     expect(setup.service.methods).toEqual([
       expect.objectContaining({
-        key: "mcp-key",
-        label: "Personal access token (advanced)",
-        auth: "api_key",
+        key: "instance-app",
+        label: "Connect GitHub",
+        auth: "oauth",
       }),
     ]);
     expect(setup.service.methods.map((method) => method.key)).not.toContain(

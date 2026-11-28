@@ -16,9 +16,6 @@ export const DisabledByDefault: Story = { play: async ({ canvasElement }) => {
   await expect(c.getByRole("switch", { name: "Toggle Paperclip Runner experimental setting" })).toBeChecked();
 } };
 export const Enabled: Story = { parameters: { fixture: { enabled: true } } };
-export const ManagedByCloud: Story = { parameters: { fixture: { enabled: true, managed: true } }, play: async ({ canvasElement }) => {
-  await expect(await within(canvasElement).findByRole("switch", { name })).toBeDisabled();
-} };
 export const ToggleOnAndOff: Story = { play: async ({ canvasElement }) => {
   const toggle = await within(canvasElement).findByRole("switch", { name });
   await userEvent.click(toggle);

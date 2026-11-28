@@ -1,21 +1,15 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { authApi } from "@/api/auth";
-import { navigateTopLevel } from "@/lib/browserNavigation";
 import { queryKeys } from "@/lib/queryKeys";
-import { useCloudInstance } from "./useCloudInstance";
-
-const CLOUD_SIGN_OUT_PATH = "/cloud/logout";
 
 /**
  * Query-key roots that describe the *instance* rather than the account that was
  * signed in, and so are allowed to outlive a sign-out.
  *
- * `health` is the only one. It carries deployment mode, bootstrap state and
- * Cloud metadata — nothing account-scoped — and `useCloudInstance` observes it
- * with `enabled: false`, deliberately leaving the fetch to CloudAccessGate.
- * Dropping the entry would strand every such observer on `null` until the gate
- * happened to refetch, flipping Cloud instances into their self-hosted
- * rendering mid-sign-out. It is refreshed in place instead.
+ * `health` is the only one. It carries deployment mode and bootstrap state —
+ * nothing account-scoped — and its observers leave the fetch to AccessGate.
+ * Dropping the entry would strand every such observer on `undefined` until the
+ * gate happened to refetch. It is refreshed in place instead.
  *
  * Everything *not* listed here is treated as account-scoped and cleared. That
  * direction is the point: a query key added later is account-scoped unless
@@ -32,32 +26,15 @@ interface UseSignOutOptions {
 }
 
 /**
- * Owns the app-wide sign-out decision.
- *
- * Cloud-managed tenants must enter the harness-owned logout sequence without
- * first clearing the tenant session; that path is a top-level navigation, so
- * the document reload it triggers builds a new QueryClient and there is nothing
- * left here to clear. Authenticated self-hosted instances keep the local API
- * flow and drop the account-scoped caches afterward.
+ * Owns the app-wide sign-out: ends the session through the local API, then
+ * drops the account-scoped caches.
  */
 export function useSignOut({ onSignedOut }: UseSignOutOptions = {}) {
-  const cloud = useCloudInstance();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async () => {
-      if (cloud) {
-        onSignedOut?.();
-        navigateTopLevel(CLOUD_SIGN_OUT_PATH);
-        return "cloud" as const;
-      }
-
-      await authApi.signOut();
-      return "self-hosted" as const;
-    },
-    onSuccess: async (target) => {
-      if (target === "cloud") return;
-
+    mutationFn: () => authApi.signOut(),
+    onSuccess: async () => {
       onSignedOut?.();
 
       // Drop every account-scoped cache entry, rather than invalidating a
@@ -85,7 +62,7 @@ export function useSignOut({ onSignedOut }: UseSignOutOptions = {}) {
       // removal produced 0 notifications and left the observer holding the
       // signed-out account's session; reset produced 3 and null. The
       // consequence of the former is not just stale reads — the redirect in
-      // CloudAccessGate fires on the session going empty, and it never runs.
+      // AccessGate fires on the session going empty, and it never runs.
       //
       // The opposite advice holds for a *local* reset of a key an observer is
       // still mounted against. Reset rewinds the update counters

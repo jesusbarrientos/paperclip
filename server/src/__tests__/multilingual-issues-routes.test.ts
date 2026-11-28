@@ -93,7 +93,7 @@ describeEmbeddedPostgres("multilingual issue routes", () => {
         type: "board",
         userId: "cloud-user-1",
         memberships: [{ membershipRole: "owner", status: "active" }],
-        source: "cloud_tenant",
+        source: "session",
         // cloud_tenant actors are never instance admins — reads flow through
         // the active organization membership seeded in beforeAll.
         isInstanceAdmin: false,

@@ -122,7 +122,7 @@ describeEmbeddedPostgres("deleted issue comment redaction", () => {
         type: "board",
         userId: "board-user-1",
         memberships: [{ membershipRole: "owner", status: "active" }],
-        source: "cloud_tenant",
+        source: "session",
         isInstanceAdmin: false,
       };
       next();

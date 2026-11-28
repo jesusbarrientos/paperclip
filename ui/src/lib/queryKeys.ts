@@ -25,6 +25,7 @@ export const queryKeys = {
     activity: (endpointId: string) => ["chat-endpoints", endpointId, "activity"] as const,
   },
   tools: {
+    githubApp: ["tools", "github-app"] as const,
     aggregatorApps: (connectionId: string, userId: string | null) => ["tools", "aggregator-apps", connectionId, userId] as const,
     composioApps: (connectionId: string) => ["tools", "composio-apps", connectionId] as const,
     applications: () =>
@@ -595,9 +596,6 @@ export const queryKeys = {
   },
   health: ["health"] as const,
   stagingCommit: ["staging-commit"] as const,
-  cloud: {
-    stacks: ["cloud", "stacks"] as const,
-  },
   secrets: {
     list: () => ["secrets", "list"] as const,
     providers: () => ["secret-providers"] as const,

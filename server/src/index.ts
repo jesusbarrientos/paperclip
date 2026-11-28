@@ -1,5 +1,3 @@
-import { cloudWarmStandbyServerOptions } from "./middleware/cloud-warm-standby.js";
-import { createCloudWarmStandby } from "./services/cloud-warm-standby.js";
 import { subscribeLiveEvents } from "./services/live-events.js";
 import { chatCompletionDeliveryService } from "./services/chat-completion-delivery.js";
 /// <reference path="./types/express.d.ts" />
@@ -49,29 +47,17 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
 import { setStartupRecoveryPhase } from "./startup-recovery-state.js";
-import {
-  StartupRefusalError,
-  migrationRefusalError,
-  shouldReportStartupFailure,
-} from "./startup-refusals.js";
-import {
-  getManagedInstanceConfig,
-  type ManagedInstanceConfig,
-} from "./services/managed-config.js";
 import { getOperatorSettingDefaults } from "./services/setting-defaults.js";
 import { setupEnvironmentCustomImageTerminalWebSocketServer } from "./realtime/environment-custom-image-terminal-ws.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
 import { setupRunnerPrpWebSocketServer } from "./realtime/runner-prp-ws.js";
 import { setupMachineControlWebSocketServer } from "./realtime/machine-control-ws.js";
 import { startMachineRunSnapshotter, startWorkContextSessionSweeper } from "./routes/work-contexts.js";
-import { cloudActorHeaderSourceFromHeaders, resolveCloudTenantActor } from "./middleware/auth.js";
 import {
   feedbackService,
-  applyManagedEnvironments,
   attentionService,
   backfillPrincipalAccessCompatibility,
   backfillLegacyToolOAuthTokens,
-  bootstrapExecutionPolicyFromEnv,
   environmentCustomImageService,
   decisionService,
   decisionRetentionService,
@@ -79,7 +65,6 @@ import {
   executionWorkspaceService,
   heartbeatService,
   issueThreadInteractionService,
-  githubConnectionEventService,
   issueService,
   instanceSettingsService,
   reconcileBuiltInAgentsOnStartup,
@@ -129,7 +114,6 @@ import {
   finalizeServerShutdown,
   loadWithoutCoordinatedShutdownSignalHooks,
 } from "./shutdown.js";
-import { initializeCloudRuntimeIdentity } from "./services/cloud-runtime-identity.js";
 import { systemdNotify } from "./services/systemd-notify.js";
 import { flushInFlightRunLogMirrors } from "./services/run-log-store.js";
 import {
@@ -222,7 +206,7 @@ async function startServerWithDatabaseTeardown(
   // sentry.ts.
   await sentryReady;
   ensureDecisionSigningSecret();
-  let config = loadConfig();
+  const config = loadConfig();
   initTelemetry({ enabled: config.telemetryEnabled });
   if (process.env.PAPERCLIP_SECRETS_PROVIDER === undefined) {
     process.env.PAPERCLIP_SECRETS_PROVIDER = config.secretsProvider;
@@ -306,15 +290,7 @@ async function startServerWithDatabaseTeardown(
   
     const apply = autoApply ? true : await promptApplyMigrations(state.pendingMigrations);
     if (!apply) {
-      // A database with zero applied migrations and zero tables has
-      // never been migrated: under a managed-cloud supervisor that is
-      // the expected first-boot race (the harness migrates and
-      // restarts), so the refusal carries the supervised-transient
-      // class. Applied history — or pre-existing tables beside an empty
-      // journal — means drift and keeps the plain, always-reported
-      // Error.
-      throw migrationRefusalError(
-        state,
+      throw new Error(
         `${label} has pending migrations (${formatPendingMigrationSummary(state.pendingMigrations)}). ` +
           "Refusing to start against a stale schema. Run pnpm db:migrate or set PAPERCLIP_MIGRATION_AUTO_APPLY=true.",
       );
@@ -334,18 +310,12 @@ async function startServerWithDatabaseTeardown(
     }
   }
 
-  function assertCloudDatabaseContract(): void {
+  function assertDatabaseContract(): void {
     if (config.deploymentMode !== "authenticated" || config.deploymentExposure !== "public") {
       return;
     }
     if (!config.databaseUrl) {
-      // Under a managed-cloud supervisor a missing DATABASE_URL on boot
-      // is the config-application race (the container can start before
-      // the staged variables land), not operator error — the supervisor
-      // restarts once the config holds. A malformed value below is a
-      // real misconfiguration and stays an always-reported Error.
-      throw new StartupRefusalError(
-        "database-contract-unmet",
+      throw new Error(
         "authenticated public deployments require DATABASE_URL or config.database.connectionString; refusing embedded PostgreSQL fallback",
       );
     }
@@ -425,7 +395,7 @@ async function startServerWithDatabaseTeardown(
   let startupDbInfo:
     | { mode: "external-postgres"; connectionString: string }
     | { mode: "embedded-postgres"; dataDir: string; port: number };
-  assertCloudDatabaseContract();
+  assertDatabaseContract();
   if (config.databaseUrl) {
     const migrationUrl = config.databaseMigrationUrl ?? config.databaseUrl;
     migrationSummary = await ensureMigrations(migrationUrl, "PostgreSQL");
@@ -661,10 +631,6 @@ async function startServerWithDatabaseTeardown(
     await migrateOrganizationDataDirs(resolvePaperclipInstanceRoot(), startupOrganizationId);
   }
 
-  const restoredCloudRuntimeIdentity = await initializeCloudRuntimeIdentity(db as any);
-  if (restoredCloudRuntimeIdentity) config = loadConfig();
-  const isWarmStandby = await createCloudWarmStandby(db as any);
-
   if (config.deploymentMode === "local_trusted" && !isLoopbackHost(config.host)) {
     throw new Error(
       `local_trusted mode requires loopback host binding (received: ${config.host}). ` +
@@ -764,35 +730,9 @@ async function startServerWithDatabaseTeardown(
     serverPort: listenPort,
     databasePort: resolvedEmbeddedPostgresPort,
   });
-  // Cloud managed-config contract (harness → app). Parse PAPERCLIP_MANAGED_CONFIG
-  // once so a malformed document (blank value, bad JSON, unknown feature key,
-  // unsupported v, missing section) refuses startup with a precise error instead
-  // of silently running without the feature overlay. Absent env = self-hosted:
-  // nothing changes. The parsed document is never persisted; instanceSettingsService
-  // overlays it per read. This MUST run before any instanceSettingsService(db)
-  // construction — that constructor parses the same env, and it would otherwise
-  // throw first, bypassing this fail-closed log path.
-  let managedConfig: ManagedInstanceConfig | null;
-  try {
-    managedConfig = getManagedInstanceConfig();
-    if (managedConfig) {
-      logger.warn(
-        {
-          catalogVersion: managedConfig.catalogVersion,
-          managedFeatureKeys: Object.keys(managedConfig.features).sort(),
-          autoInstallPlugins: [...managedConfig.plugins.autoInstall],
-        },
-        "cloud managed configuration active",
-      );
-    }
-  } catch (err) {
-    logger.error({ err }, "invalid PAPERCLIP_MANAGED_CONFIG; refusing to start (fail closed)");
-    throw err;
-  }
-
-  // Operator setting defaults (PAPERCLIP_SETTING_DEFAULTS). Same fail-closed
-  // posture as the managed-config parse above: malformed JSON or an invalid
-  // value for a known field refuses startup; unknown field names only warn.
+  // Operator setting defaults (PAPERCLIP_SETTING_DEFAULTS). Fail closed:
+  // malformed JSON or an invalid value for a known field refuses startup;
+  // unknown field names only warn.
   try {
     const operatorDefaults = getOperatorSettingDefaults();
     if (operatorDefaults && Object.keys(operatorDefaults).length > 0) {
@@ -891,12 +831,7 @@ async function startServerWithDatabaseTeardown(
   const decisionServiceOptions = {
     wakeOriginAgent: createDecisionWakeOriginAgent(heartbeat?.wakeup ?? null),
   };
-  // Managed instances drive bundled plugin auto-install from the managed-config
-  // document parsed fail-closed above (`plugins.autoInstall`). Absent env means
-  // self-hosted: createApp falls back to its built-in kubernetes-only default.
-  const managedPluginAutoInstall = managedConfig?.plugins.autoInstall ?? null;
   const app = await createApp(db as any, {
-    cloudWarmStandby: isWarmStandby,
     uiMode,
     serverPort: listenPort,
     storageService,
@@ -932,10 +867,9 @@ async function startServerWithDatabaseTeardown(
     resolveSession,
     pluginWorkerManager,
     decisionServiceOptions,
-    managedPluginAutoInstall,
   });
   // Upgrade admission runs before every WebSocket listener, outside Express.
-  const server = createServer(cloudWarmStandbyServerOptions(isWarmStandby), app as unknown as RequestListener);
+  const server = createServer(app as unknown as RequestListener);
 
   // Increase keep-alive timeouts to safely outlive default idle timeouts
   // of common reverse proxies and load balancers (like AWS ALB, Nginx, or Traefik).
@@ -980,20 +914,6 @@ async function startServerWithDatabaseTeardown(
   setupLiveEventsWebSocketServer(server, db as any, {
     deploymentMode: config.deploymentMode,
     resolveSessionFromHeaders,
-    // Cloud-proxied browsers carry trusted x-paperclip-cloud-* headers instead
-    // of a local Better Auth session; without this lane every live-events
-    // upgrade behind the Cloud front door 403s forever. The resolver is
-    // self-gating: it returns null unless PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN
-    // is configured and the request presents the matching trust token, so
-    // self-hosted deployments never take this path.
-    resolveCloudActor: async (req) => {
-      const actor = await resolveCloudTenantActor(
-        db as any,
-        cloudActorHeaderSourceFromHeaders(req.headers),
-      );
-      if (!actor?.userId) return null;
-      return { userId: actor.userId };
-    },
   });
 
   setStartupRecoveryPhase("recovering");
@@ -1099,52 +1019,6 @@ async function startServerWithDatabaseTeardown(
       logger.error({ err }, "startup reconciliation of built-in agents failed");
     });
 
-  // Force the instance onto the Kubernetes sandbox provider when configured via
-  // env (PAPERCLIP_EXECUTION_MODE=kubernetes). Runs BEFORE the heartbeat resumes
-  // queued runs so the policy + managed k8s environments are in place. A bad
-  // PAPERCLIP_EXECUTION_MODE / PAPERCLIP_K8S_* value throws and fails startup
-  // (fail-loud) rather than silently allowing local execution.
-  try {
-    const policyResult = await bootstrapExecutionPolicyFromEnv(db as any);
-    if (policyResult) {
-      logger.warn(
-        {
-          executionMode: policyResult.executionMode,
-          companiesConfigured: policyResult.companiesConfigured,
-        },
-        "forced execution policy applied at startup",
-      );
-    }
-  } catch (err) {
-    logger.error({ err }, "failed to apply forced execution policy from environment");
-    throw err;
-  }
-
-  // Ensure sandbox environments declared in the managed-config document
-  // (`environments` section) before the heartbeat resumes queued runs. The
-  // document already parsed fail-closed above; the ensure step itself is
-  // fail-safe per entry (a degraded boot beats a fleet-wide crash loop), but
-  // a contradictory deployment that also forces PAPERCLIP_EXECUTION_MODE
-  // throws here and fails startup. `pluginsReady` sequences the ensure after
-  // the bundled-plugin install/load pass so a declared environment never
-  // activates before its provider driver is registered; the worker manager
-  // additionally gates each entry on a live plugin worker (and archives the
-  // row of a provider that did not come up).
-  try {
-    const bundledPluginsStartup = (app as { locals?: { bundledPluginsStartup?: Promise<unknown> } })
-      .locals?.bundledPluginsStartup;
-    const managedEnvironmentsResult = await applyManagedEnvironments(db as any, managedConfig, {
-      pluginsReady: bundledPluginsStartup,
-      workerManager: pluginWorkerManager,
-    });
-    if (managedEnvironmentsResult) {
-      logger.warn(managedEnvironmentsResult, "managed sandbox environments ensured from managed config");
-    }
-  } catch (err) {
-    logger.error({ err }, "failed to apply managed environments from managed config");
-    throw err;
-  }
-
   let drainHeartbeatRunsForShutdown: ((
     signal: "SIGINT" | "SIGTERM",
     runIds?: readonly string[] | null,
@@ -1181,7 +1055,7 @@ async function startServerWithDatabaseTeardown(
     ["local_ai_login_cleanup", () => localAiLoginService(db).reapExpired()],
   ] as const;
   const sweepExecutionControl = () => {
-    if (heartbeatSchedulerStopped || isWarmStandby()) return;
+    if (heartbeatSchedulerStopped) return;
     // Independent durable queues must not block one another. Each queue remains
     // single-flight; a later sweep observes committed transitions from its peers.
     for (const [queue, work] of executionControlSweeps) {
@@ -1197,7 +1071,7 @@ async function startServerWithDatabaseTeardown(
   sweepExecutionControl();
   const startHeartbeatSchedulerInterval = (callback: () => void) => {
     heartbeatSchedulerInterval = setInterval(() => {
-      if (!isWarmStandby()) callback();
+      callback();
     }, config.heartbeatSchedulerIntervalMs);
     heartbeatSchedulerInterval?.unref?.();
   };
@@ -1273,9 +1147,6 @@ async function startServerWithDatabaseTeardown(
     if (heartbeatSchedulerStopped) return;
     trackHeartbeatSchedulerWork(runEnvironmentLeaseCleanupSweep(ENVIRONMENT_LEASE_CLEANUP_SWEEP_BACKOFF_MS));
   };
-  const githubConnectionEvents = githubConnectionEventService(db as any, {
-    wakeup: environmentLeaseCleanupHeartbeat.wakeup,
-  });
   const tools = toolAccessService(db as any, {
     deploymentMode: config.deploymentMode,
     deploymentExposure: config.deploymentExposure,
@@ -1283,18 +1154,6 @@ async function startServerWithDatabaseTeardown(
       ?? process.env.PAPERCLIP_TOOL_RUNTIME_TRUSTED_HOST
       ?? null,
   });
-  const scheduleGitHubConnectionEventPoll = () => {
-    if (heartbeatSchedulerStopped) return;
-    trackHeartbeatSchedulerWork(githubConnectionEvents.pollOnce()
-      .then((result) => {
-        if (result.leased > 0 || result.failed > 0) {
-          logger.info(result, "GitHub connection event poll completed");
-        }
-      })
-      .catch((err) => {
-        logger.error({ err }, "GitHub connection event poll failed");
-      }));
-  };
   const scheduleGitHubConnectionContinuitySweep = () => {
     if (heartbeatSchedulerStopped) return;
     trackHeartbeatSchedulerWork(tools.sweepGitHubConnectionContinuity()
@@ -1320,7 +1179,6 @@ async function startServerWithDatabaseTeardown(
   }).catch((err) => {
     logger.error({ err }, "startup question-response delivery sweep failed");
   });
-  scheduleGitHubConnectionEventPoll();
   scheduleGitHubConnectionContinuitySweep();
 
   if (heartbeat) {
@@ -1693,7 +1551,6 @@ async function startServerWithDatabaseTeardown(
 
         if (heartbeatSchedulerStopped) return;
         scheduleMergedPullRequestConfirmationSweep();
-        scheduleGitHubConnectionEventPoll();
         scheduleGitHubConnectionContinuitySweep();
         scheduleTerminalWorkspaceSweep();
         scheduleAdapterLoginReaperSweep();
@@ -1854,7 +1711,6 @@ async function startServerWithDatabaseTeardown(
     startHeartbeatSchedulerInterval(() => {
       scheduleExternalObjectRefreshSweep(new Date());
       scheduleEnvironmentLeaseCleanupSweep();
-      scheduleGitHubConnectionEventPoll();
       scheduleGitHubConnectionContinuitySweep();
     });
   }
@@ -1871,7 +1727,6 @@ async function startServerWithDatabaseTeardown(
       "Automatic database backups enabled",
     );
     setInterval(() => {
-      if (isWarmStandby()) return;
       void runServerDatabaseBackup("scheduled").catch(() => {
         // runServerDatabaseBackup already logs the failure with context.
       });
@@ -2108,12 +1963,7 @@ function isMainModule(metaUrl: string): boolean {
 if (isMainModule(import.meta.url)) {
   void startServer().catch(async (err) => {
     logger.error({ err }, "Paperclip server failed to start");
-    // Supervised-transient refusals in managed-cloud deployments are an
-    // expected provisioning phase (see startup-refusals.ts) — they log
-    // and exit nonzero but do not page Sentry.
-    if (shouldReportStartupFailure(err)) {
-      captureException(err);
-    }
+    captureException(err);
     await shutdownSentry();
     process.exit(1);
   });

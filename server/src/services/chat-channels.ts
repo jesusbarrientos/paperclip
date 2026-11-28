@@ -23,7 +23,6 @@ import { githubChatPrincipalAccess } from "./chat-github-access.js";
 import { githubAppJwt } from "./chat-github-client.js";
 import { resumeSlackConversation } from "./slack-conversation-state.js";
 import { settleSlackConversation } from "./slack-conversation-lifecycle.js";
-import { runtimeCanonicalOrigin } from "./cloud-runtime-identity.js";
 import { takePhotonCompanion } from "./photon/attachments.js";
 import { writePhotonCheckpoint } from "./photon/receiver.js";
 import { PhotonState } from "./photon/state.js";
@@ -569,17 +568,16 @@ type SlackCallbackInspection = {
   isUrlVerification: boolean;
 };
 
-// Cloud records the public request host in dedicated headers so provider edges
-// cannot replace it with their upstream host. Only use callback-health evidence on a
-// claimed Cloud instance, after provider authentication succeeded. It must not
+// The reverse proxy records the public request host in the forwarded headers so
+// provider edges cannot replace it with their upstream host. Use this callback-health
+// evidence only after provider authentication succeeded. It must not
 // change the Request passed to the adapter, signature verification, routing,
 // board identity, or the configured URL used to generate callbacks.
 function slackCallbackObservationUrl(request: Request): string | null {
   const directUrl = canonicalCallbackUrl(request.url);
-  if (!directUrl || !runtimeCanonicalOrigin()) return directUrl;
-  const hasCloudEvidence = request.headers.has("x-paperclip-cloud-forwarded-host");
-  const host = request.headers.get(hasCloudEvidence ? "x-paperclip-cloud-forwarded-host" : "x-forwarded-host")?.trim();
-  const protocol = request.headers.get(hasCloudEvidence ? "x-paperclip-cloud-forwarded-proto" : "x-forwarded-proto")?.trim();
+  if (!directUrl) return directUrl;
+  const host = request.headers.get("x-forwarded-host")?.trim();
+  const protocol = request.headers.get("x-forwarded-proto")?.trim();
   if (!host || /[\s/@\\?#,]/.test(host) || (protocol !== "https" && protocol !== "http")) return directUrl;
   try {
     const origin = new URL(`${protocol}://${host}`);
@@ -3014,13 +3012,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const configuredPublicBaseUrl = absoluteBaseUrl(options.publicBaseUrl);
   const configuredWebhookPublicBaseUrl = parseChatWebhookPublicBaseUrl(options.webhookPublicBaseUrl);
-  // A warm Cloud instance is constructed before it receives its signed claim.
-  // Resolve its live identity when producing URLs, not once at service startup.
   // An explicit webhook ingress remains separate from board/identity links.
-  const getPublicBaseUrl = () => runtimeCanonicalOrigin() ?? configuredPublicBaseUrl;
+  const getPublicBaseUrl = () => configuredPublicBaseUrl;
   // Task links must validate the original configured URL before normalization
   // can remove credentials or other evidence that makes it unsafe to publish.
-  const getTaskBaseUrl = () => runtimeCanonicalOrigin() ?? options.publicBaseUrl;
+  const getTaskBaseUrl = () => options.publicBaseUrl;
   const getWebhookPublicBaseUrl = () => configuredWebhookPublicBaseUrl ?? getPublicBaseUrl();
   const issuesSvc = issueService(db);
   const secrets = secretService(db);

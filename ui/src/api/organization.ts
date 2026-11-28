@@ -107,8 +107,7 @@ export const organizationApi = {
     ),
   importBundle: (data: CompanyPortabilityImportRequest) =>
     api.post<CompanyPortabilityImportResult>(`${ORGANIZATION_PATH}/import`, data),
-  // `?async=1` rather than the `x-paperclip-cloud-*` header: the Cloud harness
-  // strips that inbound header, so it never reaches the server from a browser.
+  // Opt into the async job path with `?async=1`.
   importBundleAsync: (data: CompanyPortabilityImportRequest) =>
     api.post<OrganizationImportJobAccepted>(`${ORGANIZATION_PATH}/import?async=1`, data),
   importBundlePackageAsync: (file: File, meta: OrganizationPortabilityImportMeta) =>

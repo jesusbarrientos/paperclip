@@ -2178,6 +2178,13 @@
       "when": 1793675082287,
       "tag": "0312_machines_and_work_contexts",
       "breakpoints": true
+    },
+    {
+      "idx": 313,
+      "version": "7",
+      "when": 1795846865371,
+      "tag": "0313_remove_paperclip_cloud",
+      "breakpoints": true
     }
   ]
 }

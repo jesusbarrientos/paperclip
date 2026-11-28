@@ -44,8 +44,6 @@ export {
   type InstanceGeneralSettings,
   type PatchInstanceGeneralSettings,
   instanceExperimentalSettingsSchema,
-  instanceExperimentalSettingsWithManagedSchema,
-  managedSettingMetadataSchema,
   patchInstanceExperimentalSettingsSchema,
   patchInstanceSettingsSchema,
   type InstanceExperimentalSettings,
@@ -627,10 +625,6 @@ export {
   type UpdateGoal,
 } from "./goal.js";
 
-export {
-  applyOnboardingSeedSchema,
-  type ApplyOnboardingSeed,
-} from "./onboarding-seed.js";
 
 export {
   createApprovalSchema,

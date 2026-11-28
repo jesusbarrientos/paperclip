@@ -160,23 +160,6 @@ const importRequest = {
   collisionStrategy: "rename",
 };
 
-const cloudHeaders = {
-  "x-paperclip-cloud-stack-id": "stack-alpha",
-  "x-paperclip-cloud-paperclip-company-id": companyId,
-};
-
-function cloudTenantActor() {
-  return {
-    type: "board",
-    userId: "cloud-user-1",
-    userName: "Cloud User",
-    userEmail: "cloud-user@example.com",
-        memberships: [{ membershipRole: "owner", status: "active" }],
-    isInstanceAdmin: true,
-    source: "cloud_tenant",
-  };
-}
-
 function createImportResult(action = "updated") {
   return {
     company: { id: companyId, action },
@@ -187,7 +170,7 @@ function createImportResult(action = "updated") {
 
 async function waitForImportJobStatus(app: express.Express, statusUrl: string, status: string) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    const res = await request(app).get(statusUrl).set(cloudHeaders);
+    const res = await request(app).get(statusUrl).set(TEST_USER_HEADER, "board-user-a");
     if (res.body.job?.status === status) {
       return res;
     }
@@ -815,149 +798,19 @@ describe("company portability routes", () => {
     expect(mockCompanyPortabilityService.importBundle).not.toHaveBeenCalled();
   });
 
-  it.sequential("accepts trusted Cloud async import jobs and reports success by job id", async () => {
-    let resolveImport: (value: ReturnType<typeof createImportResult>) => void = () => undefined;
-    const pendingImport = new Promise<ReturnType<typeof createImportResult>>((resolve) => {
-      resolveImport = resolve;
-    });
-    mockCompanyPortabilityService.importBundle.mockReturnValueOnce(pendingImport);
-    const app = await createApp(cloudTenantActor());
-
-    const accepted = await request(app)
-      .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
-      .set(cloudHeaders)
-      .send(importRequest);
-
-    expect(accepted.status).toBe(202);
-    expect(accepted.body.job.status).toBe("running");
-    expect(accepted.body.statusUrl).toMatch(/^\/api\/organization\/import\/jobs\/tenant-import-/);
-    expect(accepted.body.retryAfterMs).toBe(1000);
-    await waitForCondition(() => mockCompanyPortabilityService.importBundle.mock.calls.length === 1, "import job start");
-    expect(mockCompanyPortabilityService.importBundle).toHaveBeenCalledWith(importRequest, "cloud-user-1", { pauseAutomations: false });
-    expect(mockLogActivity).not.toHaveBeenCalled();
-
-    resolveImport(createImportResult("updated"));
-    const succeeded = await waitForImportJobStatus(app, accepted.body.statusUrl, "succeeded");
-
-    expect(succeeded.status).toBe(200);
-    expect(succeeded.body.job.status).toBe("succeeded");
-    expect(succeeded.body.job.result).toMatchObject({ agentCount: 1, warningCount: 0 });
-    expect(succeeded.body.retryAfterMs).toBeUndefined();
-    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      action: "company.imported",
-      details: expect.objectContaining({
-        agentCount: 1,
-        warningCount: 0,
-        companyAction: "updated",
-      }),
-    }));
-
-    const completedAtMs = Date.parse(succeeded.body.job.completedAt);
-
-    // A completed job stays resolvable well past the old 5-minute retention so a
-    // user who steps away during a long import never polls into a false 404.
-    const withinWindow = vi.spyOn(Date, "now").mockReturnValue(completedAtMs + (5 * 60 * 1000) + 1);
-    try {
-      const stillThere = await request(app).get(accepted.body.statusUrl).set(cloudHeaders);
-      expect(stillThere.status).toBe(200);
-      expect(stillThere.body.job.status).toBe("succeeded");
-      expect(stillThere.body.job.result).toMatchObject({ agentCount: 1, warningCount: 0 });
-    } finally {
-      withinWindow.mockRestore();
-    }
-
-    // Only past the extended 60-minute window is the in-memory record finally
-    // dropped, and only then does the status route report the job as gone.
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(completedAtMs + (60 * 60 * 1000) + 1);
-    try {
-      const expired = await request(app).get(accepted.body.statusUrl).set(cloudHeaders);
-      expect(expired.status).toBe(404);
-      expect(expired.body.error).toBe("Import job not found");
-    } finally {
-      nowSpy.mockRestore();
-    }
-  });
-
-  it.sequential("reports trusted Cloud async import job failures with the tenant error message", async () => {
-    mockCompanyPortabilityService.importBundle.mockRejectedValueOnce(new Error("tenant import exploded"));
-    const app = await createApp(cloudTenantActor());
-
-    const accepted = await request(app)
-      .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
-      .set(cloudHeaders)
-      .send(importRequest);
-
-    expect(accepted.status).toBe(202);
-    const failed = await waitForImportJobStatus(app, accepted.body.statusUrl, "failed");
-
-    expect(failed.status).toBe(200);
-    expect(failed.body.job.status).toBe("failed");
-    expect(failed.body.job.error.message).toBe("tenant import exploded");
-    expect(failed.body.retryAfterMs).toBeUndefined();
-    expect(failed.body.message).toBe("tenant import exploded");
-    expect(mockLogActivity).not.toHaveBeenCalled();
-  });
-
-  it.sequential("accepts trusted Cloud async import jobs before validating the full import payload", async () => {
-    const app = await createApp(cloudTenantActor());
-
-    const accepted = await request(app)
-      .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
-      .set(cloudHeaders)
-      .send({ target: { mode: "existing_company" } });
-
-    expect(accepted.status).toBe(202);
-    expect(accepted.body.job.status).toBe("running");
-    expect(mockCompanyPortabilityService.importBundle).not.toHaveBeenCalled();
-
-    const failed = await waitForImportJobStatus(app, accepted.body.statusUrl, "failed");
-
-    expect(failed.status).toBe(200);
-    expect(failed.body.job.status).toBe("failed");
-    expect(failed.body.job.error.message).toEqual(expect.any(String));
-    expect(mockCompanyPortabilityService.importBundle).not.toHaveBeenCalled();
-    expect(mockLogActivity).not.toHaveBeenCalled();
-  });
-
-  it.sequential("floors global import apply on a cloud-managed instance, even for the trusted tenant actor", async () => {
-    // The trusted-tenant tests above run without the cloud env signal on
-    // purpose: the import floor keys on isCloudManagedInstance(), not on the
-    // actor. With the signal present, even the trusted tenant actor is
-    // floored — importing is disabled on cloud-managed instances outright.
-    vi.stubEnv("PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN", "tenant-secret");
-    try {
-      const app = await createApp(cloudTenantActor());
-
-      const res = await request(app)
-        .post("/api/organization/import")
-        .set(cloudHeaders)
-        .send(importRequest);
-
-      expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: "cloud_managed" });
-      expect(mockCompanyPortabilityService.importBundle).not.toHaveBeenCalled();
-      expect(mockLogActivity).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   it.sequential("forwards pauseAutomations from the global import body to the portability service", async () => {
     mockCompanyPortabilityService.importBundle.mockResolvedValueOnce(createImportResult("created"));
-    const app = await createApp(cloudTenantActor());
+    const app = await createBoardApp();
 
     const res = await request(app)
       .post("/api/organization/import")
-      .set(cloudHeaders)
+      .set(TEST_USER_HEADER, "board-user-a")
       .send({ ...importRequest, pauseAutomations: true });
 
     expect(res.status).toBe(200);
     expect(mockCompanyPortabilityService.importBundle).toHaveBeenCalledWith(
       { ...importRequest, pauseAutomations: true },
-      "cloud-user-1",
+      "board-user-a",
       { pauseAutomations: true },
     );
   });
@@ -972,7 +825,7 @@ describe("company portability routes", () => {
 
     const accepted = await request(app)
       .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
+      .query({ async: "1" })
       .set(TEST_USER_HEADER, "board-user-a")
       .send(importRequest);
 
@@ -1007,7 +860,7 @@ describe("company portability routes", () => {
 
     const accepted = await request(app)
       .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
+      .query({ async: "1" })
       .set(TEST_USER_HEADER, "board-user-a")
       .send(importRequest);
 
@@ -1028,7 +881,7 @@ describe("company portability routes", () => {
 
     const first = await request(app)
       .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
+      .query({ async: "1" })
       .set(TEST_USER_HEADER, "board-user-a")
       .send(importRequest);
 
@@ -1036,7 +889,7 @@ describe("company portability routes", () => {
 
     const duplicate = await request(app)
       .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
+      .query({ async: "1" })
       .set(TEST_USER_HEADER, "board-user-a")
       .send(importRequest);
 
@@ -1050,7 +903,7 @@ describe("company portability routes", () => {
     mockCompanyPortabilityService.importBundle.mockReturnValueOnce(new Promise(() => undefined));
     const otherUser = await request(app)
       .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
+      .query({ async: "1" })
       .set(TEST_USER_HEADER, "board-user-b")
       .send(importRequest);
 
@@ -1066,7 +919,7 @@ describe("company portability routes", () => {
 
       const first = await request(app)
         .post("/api/organization/import")
-        .set("x-paperclip-cloud-async-import", "1")
+        .query({ async: "1" })
         .set(TEST_USER_HEADER, "board-user-a")
         .send(importRequest);
 
@@ -1078,7 +931,7 @@ describe("company portability routes", () => {
       // job to watch, and no second import starts.
       const different = await request(app)
         .post("/api/organization/import")
-        .set("x-paperclip-cloud-async-import", "1")
+        .query({ async: "1" })
         .set(TEST_USER_HEADER, "board-user-a")
         .send({ ...importRequest, target: { mode: "new_company", newCompanyName: "A Different Destination" } });
 
@@ -1096,7 +949,7 @@ describe("company portability routes", () => {
 
     const accepted = await request(app)
       .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
+      .query({ async: "1" })
       .set(TEST_USER_HEADER, "board-user-a")
       .send(importRequest);
 
@@ -1235,12 +1088,11 @@ describe("company portability routes", () => {
     expect(succeeded.body.job.importResult).toEqual(fullResult);
   });
 
-  it.sequential("engages the async path for board sessions via ?async=1, not the stripped cloud header", async () => {
+  it.sequential("engages the async path for board sessions via ?async=1", async () => {
     mockCompanyPortabilityService.importBundle.mockReturnValueOnce(new Promise(() => undefined));
     const app = await createBoardApp();
 
-    // The Cloud harness strips inbound x-paperclip-cloud-* headers, so a browser
-    // can only opt into async with the proxy-safe query parameter.
+    // A browser opts into async with the query parameter.
     const accepted = await request(app)
       .post("/api/organization/import?async=1")
       .set(TEST_USER_HEADER, "board-user-a")
@@ -1261,20 +1113,6 @@ describe("company portability routes", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.company.id).toBe(companyId);
-  });
-
-  it.sequential("still engages the async path for cloud tenants via the x-paperclip-cloud-async-import header", async () => {
-    mockCompanyPortabilityService.importBundle.mockReturnValueOnce(new Promise(() => undefined));
-    const app = await createApp(cloudTenantActor());
-
-    const accepted = await request(app)
-      .post("/api/organization/import")
-      .set("x-paperclip-cloud-async-import", "1")
-      .set(cloudHeaders)
-      .send(importRequest);
-
-    expect(accepted.status).toBe(202);
-    expect(accepted.body.statusUrl).toMatch(/^\/api\/organization\/import\/jobs\/tenant-import-/);
   });
 
   it.sequential("rejects a truncated zip upload without importing anything", async () => {

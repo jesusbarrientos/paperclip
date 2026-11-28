@@ -51,7 +51,7 @@ const mockResolveEnvironmentExecutionTarget = vi.hoisted(() => vi.fn(async () =>
 const mockInstanceSettingsService = vi.hoisted(() => ({
   get: vi.fn(async () => ({ defaultEnvironmentId: null })),
   getGeneral: vi.fn(async () => ({ censorUsernameInLogs: false })),
-  getExperimental: vi.fn(async () => ({ enableManagedSandboxOnly: false })),
+  getExperimental: vi.fn(async () => ({})),
 }));
 const mockRunClaudeLogin = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 

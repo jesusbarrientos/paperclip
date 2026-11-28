@@ -38,12 +38,6 @@ token again; normal API endpoints do not accept these OAuth tokens. Public
 installation requires a reachable HTTPS deployment. Private self-hosted
 instances require a directly reachable endpoint; no managed relay is included.
 
-Unclaimed Cloud warm-standby instances return `503 workspace_unclaimed` for MCP
-setup, discovery and protocol requests without reading the database. The event
-poller also stays idle until the instance is claimed. After claim, both resume
-without a restart and remain subject to the experimental setting and normal
-authorization.
-
 ## Start from Connections
 
 Inside your organization, open **Connectors → Assistant Connection (MCP) → Set up**.
@@ -158,10 +152,6 @@ new requests. Consent uses the same organization membership, role, scope, grant,
 revocation checks as browser OAuth. This is human authorization, not client
 credentials or agent impersonation. Both flows require the experimental setting.
 
-Tenant Cloud gateways forward setup and device protocol requests without browser
-cookies. Browser approval remains authenticated. The central directory broker
-does not advertise device or CIMD support until separately implemented.
-
 ## Identity and consent
 
 - Protected-resource discovery: `/.well-known/oauth-protected-resource/mcp/paperclip`.
@@ -258,41 +248,13 @@ and own their transaction/scheduling semantics. Receipts do not turn existing
 asynchronous scheduling into an exactly-once execution guarantee. Creating a
 task is not proof that an agent started or finished it.
 
-## Hosted onboarding and release gates
+## Release gates
 
-When `PAPERCLIP_CLOUD_API_ORIGIN` is present, consent links to the existing Cloud
-`/orgs/new` flow in a separate tab. Provisioning, mission/template selection,
-model credentials, execution capacity and spending remain owned by Cloud.
-Installing a plugin never provisions a company or starts paid agents.
-
-This repository implements the instance-side connection and vendor packages.
-The companion Cloud implementation supplies the stable public resource, an
-account-to-stack OAuth broker, explicit organization selection and a return from
-hosted organization creation. Its public connection screen resumes normal
-sign-in, lists authorized organizations, reports provisioning/sleeping states,
-and links to tenant setup for mission, templates, execution and spending.
-
-The Cloud broker forwards the original PKCE challenge to tenant OAuth, validates
-the resulting person, and wraps tenant credentials in encrypted tokens bound to
-client, workspace and resource. Every call rechecks current Cloud membership and
-verified routing; the tenant rechecks company permissions and revocation.
-Cloud stores request metadata and code hashes, not raw tenant tokens. Unknown
-mutation outcomes preserve the existing request-ID receipt contract.
-
-Deploy both sides before hosted use. Cloud's tenant front door forwards only
-exact discovery, OAuth protocol and MCP paths without minting human authority;
-consent and management retain normal browser entry. The Cloud broker remains
-opt-in and requires its own durable OAuth state and encryption key from the
-provider secret store. Installing these source packages does not deploy an
-endpoint, open signup, register a listing, or provision execution capacity.
-
-Before release, exercise actual ChatGPT/Codex and Claude connections against a
-staging HTTPS deployment, including client registration, consent, refresh,
-revocation, reconnect, task delegation and retrieval from another conversation.
-Prove scheduled execution on a controlled agent and the new-user Cloud return
-journey. Local OAuth interoperability has been verified with Codex CLI 0.153.4
-and Claude Code 2.1.245, using disposable Cloud/tenant fixtures. Protocol tests,
-CLI login and local package validation do not replace these release gates.
+Before release, exercise actual ChatGPT/Codex and Claude connections against an
+HTTPS deployment, including client registration, consent, refresh, revocation,
+reconnect, task delegation and retrieval from another conversation. Prove
+scheduled execution on a controlled agent. Protocol tests, CLI login and local
+package validation do not replace these release gates.
 
 External sessions acting as agents, task leases and third-party granted tools
 remain the second/third releases; do not add generic executors to this public
@@ -337,19 +299,12 @@ or revoked requests cannot finalize a subscription.
 
 Delivery uses a verified HTTPS callback, Standard Webhooks HMAC signatures,
 public-address DNS pinning on every connection, and no redirects. Callback URLs,
-current/previous signing keys and hosted authorization proofs are encrypted with
+current/previous signing keys are encrypted with
 the existing instance secrets master key. Back up that key with the database.
 Callback bodies contain bounded references, not comment/document text; clients
 must read current authorized state before responding or taking an action.
 
-Subscriptions last at most 24 hours (default), with a 30-second minimum. Hosted
-subscriptions last at most five minutes and never outlive the broker access
-proof: refresh the OAuth token before refreshing a subscription when necessary.
-The tenant verifies that proof through the fixed `PAPERCLIP_CLOUD_API_ORIGIN`
-broker before each delivery, checking current Cloud membership as well as local
-company membership, grant revocation and task access. A compatible Cloud broker
-must be deployed first for hosted Events. Direct connections to a Cloud tenant
-without a broker authority proof cannot create event subscriptions.
+Subscriptions last at most 24 hours (default), with a 30-second minimum.
 
 Subscriptions and delivery receipts persist across restarts. Activity is scanned
 without a moving timestamp high-water mark; unique receipts prevent duplicate
@@ -382,10 +337,6 @@ failed-save states. Interactive stories verify organization-switch consent reset
 revocation, and settings rollback. All MCP actions use per-story in-memory
 fixtures; no credentials are issued and no work is delegated.
 
-The Cloud repository's `web` Storybook has **Assistant connections / Hosted
-connection** for sign-in, organization selection, and the create-and-return
-flow. OAuth redirects between the two services remain mocked in these previews.
-
 ### Guided assistant walkthrough
 
 Open **Assistant connections → Start here → Guided walkthrough** for a
@@ -395,40 +346,18 @@ Next/Back and numbered chapters control the explanation independently of the
 interactive product preview; Reset this screen restores that step’s fixture.
 Each screen starts fresh, so sample state does not persist between chapters.
 
-The Cloud walkthrough covers sign-in, choosing or creating an organization,
-readiness, and the handoff. The Paperclip walkthrough covers the experimental
+The walkthrough covers the experimental
 setting, organization consent, example delegation and retrieval conversations, and
 revocation. Assistant conversations are explicitly illustrative; product
 screens use isolated service fixtures. No paid work or real OAuth runs here.
 
-Local cross-links expect Paperclip Storybook on port 6106 and Cloud on 6107.
-The default scripts use port 6006; launch these in separate terminals with
-explicit overrides:
-
-```sh
-# From the Paperclip repository's ui/ directory:
-pnpm exec storybook dev --port 6106 --config-dir storybook/.storybook --no-open
-
-# From the paperclip-cloud repository's web/ directory:
-npm run storybook -- --port 6107
-```
-
-When published elsewhere, open the companion Storybook separately. Each
-walkthrough works independently. **Navigation check** is a separate interaction
+**Navigation check** is a separate interaction
 story so the presentation itself never advances automatically.
 
-### One organization from Cloud through consent
+### One organization through consent
 
 A Paperclip instance serves exactly one organization, so the consent screen
 always shows that organization; there is no organization picker and no
 `company_id` OAuth parameter to narrow it. Consent never substitutes for active
 membership or explicit read/write consent. The UI shows the organization and
 permissions, with cancel/reconnect guidance if it is unavailable.
-There is no separate “team” entity in this flow. Cloud’s organization maps to its
-stack’s primary Paperclip company; the stack is hosting infrastructure. The hosted
-walkthrough uses **Consent → Hosted organization**; direct selection, read-only,
-and unavailable-organization variants remain separately inspectable.
-
-Apply the additive nullable request-column migration before running this tenant
-version, and deploy tenant support before the Cloud broker that sends the binding.
-Existing direct requests and grants are unchanged.
