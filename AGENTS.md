@@ -7,6 +7,13 @@ Guidance for human and AI contributors working in this repository.
 Paperclip is a control plane for AI-agent companies.
 The current implementation target is V1 and is defined in `doc/SPEC-implementation.md`.
 
+## 1.1 Fork status
+
+This is a Synware product and does not track upstream. Paperclip Cloud (hosted
+tenancy, the connector broker, warm standby, managed config) has been removed and
+must not be reintroduced. GitHub connects through one instance-owned GitHub App;
+Gmail, Google Workspace and Asana connect only through customer-owned OAuth.
+
 ## 2. Read This First
 
 Before making changes, read in this order:

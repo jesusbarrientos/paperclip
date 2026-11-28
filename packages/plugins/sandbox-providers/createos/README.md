@@ -137,10 +137,3 @@ The live test creates a sandbox, round-trips a 5 MiB binary file through native
 sync, checks stdin/env/output, writes a file, pauses
 and resumes the sandbox, verifies the file, and deletes it in `finally`.
 It does not print credentials. Cleanup errors fail the test.
-
-## Optional managed-image inclusion
-
-The bundled catalog key is `createos`. Include the `createos` directory in the
-Docker `CLOUD_BUNDLED_PLUGINS` build argument, then include `createos` in the
-managed configuration's `plugins.autoInstall` list. Adding the catalog entry
-does not auto-install the plugin or change the default image contents.

@@ -44,6 +44,7 @@ import {
   userSecretDeclarations,
 } from "@paperclipai/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { InstanceGitHubAppError, type InstanceGitHubAppService } from "../services/instance-github-app.js";
 import {
   APP_STORE_HIDDEN_SLUGS,
   getAvailableConnectionMethod,
@@ -4687,6 +4688,83 @@ describeEmbeddedPostgres("tool access service", () => {
         }),
       ]),
     );
+  });
+
+  it("requires a registered instance GitHub App before GitHub sign-in starts", async () => {
+    await createCompany(db);
+    const userId = `github-admin-${randomUUID()}`;
+    await grantBoardUser(db, userId, [], "owner");
+    const actor = { actorType: "user" as const, actorId: userId };
+    const unregistered = {
+      startAuthorization: vi.fn(async () => {
+        throw new InstanceGitHubAppError("not registered", "INSTANCE_GITHUB_APP_NOT_CONFIGURED");
+      }),
+    } as unknown as InstanceGitHubAppService;
+    const service = createTestToolAccessService(db, { instanceGitHubApp: unregistered });
+    const connected = await service.connectGalleryApp({
+      galleryKey: "github", connectionMethodKey: "instance-app", grantKind: "user", name: "GitHub",
+    }, actor);
+    await expect(service.startOAuth(connected.connectionId, {
+      redirectUri: "https://paperclip.example/api/tools/oauth/github-app/callback", actor,
+    })).rejects.toMatchObject({ status: 422, details: { code: "instance_github_app_not_configured" } });
+  });
+
+  it("connects a personal GitHub identity through the instance GitHub App", async () => {
+    await createCompany(db);
+    const userId = `github-user-${randomUUID()}`;
+    await grantBoardUser(db, userId, [], "owner");
+    const actor = { actorType: "user" as const, actorId: userId };
+    const instanceApp = {
+      startAuthorization: vi.fn(async ({ state }: { state: string }) => ({
+        authorizationUrl: `https://github.com/login/oauth/authorize?client_id=Iv1.x&state=${encodeURIComponent(state)}`,
+        appSlug: "paperclip-test",
+      })),
+      exchangeCode: vi.fn(async () => ({
+        accessToken: "ghu_instance_token", refreshToken: null, tokenType: "bearer",
+        accessTokenExpiresAt: null, refreshTokenExpiresAt: null, scopes: [], appSlug: "paperclip-test",
+      })),
+      refresh: vi.fn(), getApp: vi.fn(),
+    } as unknown as InstanceGitHubAppService;
+    const service = createTestToolAccessService(db, { instanceGitHubApp: instanceApp });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const href = String(url);
+      if (href === "https://api.github.com/user") return mcpHttpResponse({ id: 42, login: "octocat", avatar_url: "https://avatars.example/o" });
+      if (href.includes("https://api.github.com/user/installations?")) {
+        return mcpHttpResponse({ installations: [{ id: 101, repository_selection: "selected", html_url: "https://github.com/settings/installations/101", account: { login: "paperclipai" } }] });
+      }
+      if (href.includes("https://api.github.com/user/installations/101/repositories?")) {
+        return mcpHttpResponse({ total_count: 1, repositories: [{ id: 1, full_name: "paperclipai/repo-1", description: "do-not-store" }] });
+      }
+      if (href === "https://api.githubcopilot.com/mcp/") {
+        return mcpHttpResponse({ jsonrpc: "2.0", id: "paperclip-catalog-refresh", result: { tools: [{ name: "get_pull_request", annotations: { readOnlyHint: true } }] } });
+      }
+      throw new Error(`unexpected fetch ${href}`);
+    });
+    const connected = await service.connectGalleryApp({
+      galleryKey: "github", connectionMethodKey: "instance-app", grantKind: "user", name: "GitHub",
+    }, actor);
+    const started = await service.startOAuth(connected.connectionId, {
+      redirectUri: "https://paperclip.example/api/tools/oauth/github-app/callback", actor,
+    });
+    expect(started.authorizationUrl).toContain("https://github.com/login/oauth/authorize");
+    const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+    const completed = await service.completeInstanceGitHubAppCallback({
+      state, code: "abc123", redirectUri: "https://paperclip.example/api/tools/oauth/github-app/callback", actor,
+    });
+    expect(completed.connection).toMatchObject({ status: "active", enabled: true });
+    expect(instanceApp.exchangeCode).toHaveBeenCalledWith(expect.objectContaining({ code: "abc123" }));
+    const [grant] = await db.select().from(connectionGrants).where(and(
+      eq(connectionGrants.connectionId, connected.connectionId), eq(connectionGrants.subjectUserId, userId),
+    ));
+    expect(grant).toMatchObject({ status: "active" });
+    expect(grant?.providerTenant?.github).toMatchObject({ login: "octocat", repositoryCount: 1 });
+    expect(grant?.providerTenant?.oauth).toMatchObject({ strategy: "instance_github_app" });
+    expect(JSON.stringify(grant)).not.toContain("ghu_instance_token");
+    expect(JSON.stringify(grant)).not.toContain("do-not-store");
+    // The state is single use.
+    await expect(service.completeInstanceGitHubAppCallback({
+      state, code: "abc123", redirectUri: "https://paperclip.example/api/tools/oauth/github-app/callback", actor,
+    })).rejects.toThrow();
   });
 
   it("preflights only public Jira metadata without credentials or OAuth registration", async () => {

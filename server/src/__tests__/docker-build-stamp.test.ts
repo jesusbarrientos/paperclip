@@ -125,13 +125,4 @@ describe("Standard image remote provider pack", () => {
     expect(workflow).toMatch(/^\s*target: production$/m);
     expect(dockerfile).not.toContain("provision-grok.mjs");
   });
-
-  it("lets explicit cloud preview builds inherit the same pack and configuration", () => {
-    const cloud = stageBody(dockerfile, "cloud");
-    expect(cloud).toContain("FROM production AS cloud");
-    expect(cloud).not.toContain("/opt/paperclip-runner/provider-pack");
-    expect(cloud).not.toContain("PAPERCLIP_RUNNER_REMOTE_PROVIDER_PACK_PATH");
-    expect(dockerfile.match(/build-provider-pack\.mjs \/provider-pack/g)).toHaveLength(1);
-    expect(previewWorkflow).toMatch(/^\s*target: cloud$/m);
-  });
 });
