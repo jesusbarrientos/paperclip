@@ -19,10 +19,7 @@ export function PlannedDateField({
         aria-label="Planned date"
         value={current}
         className="min-w-0 rounded-sm border border-border bg-background px-2 py-1 text-xs"
-        onChange={(event) => {
-          const next = event.target.value || null;
-          if (next !== (value ?? null)) onChange(next);
-        }}
+        onChange={(event) => onChange(event.target.value || null)}
       />
       {current ? (
         <button

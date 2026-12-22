@@ -218,7 +218,7 @@ export function IssueCalendar() {
                         title={`${issue.identifier ?? ""} ${issue.title}`.trim()}
                         data-category={category ?? "none"}
                         className={cn(
-                          "flex min-w-0 items-center gap-1.5 rounded-sm border-l-2 bg-card px-1.5 py-0.5 text-xs shadow-xs hover:bg-accent",
+                          "flex min-w-0 items-center gap-1.5 rounded-sm border-l-4 bg-card px-1.5 py-0.5 text-xs shadow-xs hover:bg-accent",
                           CLOSED_STATUSES.has(issue.status) && "text-muted-foreground line-through",
                         )}
                         style={{ borderLeftColor: color }}

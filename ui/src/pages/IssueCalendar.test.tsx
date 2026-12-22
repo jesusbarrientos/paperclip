@@ -170,6 +170,22 @@ describe("IssueCalendar", () => {
     expect(container.querySelector('[role="alert"]')!.textContent).toContain("boom");
   });
 
+  it("reports non-Error load failures as unknown errors", async () => {
+    mockIssuesApi.list.mockRejectedValue("nope");
+    await renderPage();
+
+    expect(container.querySelector('[role="alert"]')!.textContent).toContain("unknown error");
+  });
+
+  it("falls back to the issue id when there is no identifier", async () => {
+    mockIssuesApi.list.mockResolvedValue([{ ...makeIssue(9, "2026-12-05", []), identifier: null }]);
+    await renderPage();
+
+    const link = cell("2026-12-05").querySelector("a")!;
+    expect(link.getAttribute("href")).toBe("/issues/id-9");
+    expect(link.getAttribute("title")).toBe("Task 9");
+  });
+
   it("shows a skeleton while loading", () => {
     mockIssuesApi.list.mockReturnValue(new Promise(() => {}));
     const client = new QueryClient();
