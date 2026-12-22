@@ -79,12 +79,18 @@ export function parsePiJsonl(stdout: string): ParsedPiOutput {
     }
 
     if (eventType === "agent_end") {
-      const messages = event.messages as Array<Record<string, unknown>> | undefined;
-      if (messages && messages.length > 0) {
-        const lastMessage = messages[messages.length - 1];
-        if (lastMessage?.role === "assistant") {
-          const content = lastMessage.content as string | Array<{ type: string; text?: string }>;
-          result.finalMessage = extractTextContent(content);
+      // The reply is the latest assistant message that carries text. A run that
+      // answers and then ends on a tool call (e.g. marking the issue done) has an
+      // empty last assistant message; taking it verbatim dropped the reply and the
+      // server posted no comment on the issue.
+      const messages = Array.isArray(event.messages) ? (event.messages as Array<Record<string, unknown>>) : [];
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = asRecord(messages[i]);
+        if (message?.role !== "assistant") continue;
+        const text = extractTextContent(message.content as string | Array<{ type: string; text?: string }>);
+        if (text.trim()) {
+          result.finalMessage = text;
+          break;
         }
       }
       continue;
