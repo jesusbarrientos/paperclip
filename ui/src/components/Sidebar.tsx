@@ -21,6 +21,7 @@ import {
   MessageCircle,
   GanttChartSquare,
   LayoutGrid,
+  CalendarDays,
   Users,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -220,6 +221,7 @@ export function Sidebar({ children }: { children?: ReactNode }) {
           ) : (
             <SidebarNavItem to="/issues" label="Tasks" icon={CircleCheck} />
           )}
+          <SidebarNavItem to="/calendar" label="Calendar" icon={CalendarDays} />
           {streamlinedUiEnabled ? (
             <>
               <SidebarNavItem to="/projects" label="Projects" icon={FolderOpen} />
