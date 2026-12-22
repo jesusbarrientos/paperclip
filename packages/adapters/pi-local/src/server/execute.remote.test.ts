@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -204,7 +204,10 @@ describe("pi remote execution", () => {
       | undefined;
     expect(call?.[2]).toContain("--session");
     expect(call?.[2]).toContain("--skill");
+    expect(call?.[2]).toContain("--no-skills");
     expect(call?.[2]).toContain(`${managedRemoteWorkspace}/.paperclip-runtime/pi/skills`);
+    // Nothing to ship besides skills: the sandbox keeps its own Pi agent dir and login.
+    expect(call?.[3].env.PI_CODING_AGENT_DIR).toBeUndefined();
     expect(call?.[3].env.PAPERCLIP_WORKSPACE_CWD).toBe(managedRemoteWorkspace);
     expect(JSON.parse(call?.[3].env.PAPERCLIP_WORKSPACES_JSON ?? "[]")).toEqual([
       {
@@ -298,6 +301,66 @@ describe("pi remote execution", () => {
     expect(call?.[2]).toContain("tensorix");
     expect(call?.[2]).toContain("--model");
     expect(call?.[2]).toContain("deepseek/deepseek-chat-v3.1");
+  });
+
+  it("ships Paperclip-managed MCP servers and agent extensions to the remote Pi agent dir", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-pi-remote-mcp-"));
+    cleanupDirs.push(rootDir);
+    const workspaceDir = path.join(rootDir, "workspace");
+    const managedRemoteWorkspace = "/remote/workspace/.paperclip-runtime/runs/run-mcp/workspace";
+    await mkdir(workspaceDir, { recursive: true });
+
+    const shipped: Record<string, { entries: string[]; mcp: unknown; settings: unknown }> = {};
+    syncDirectoryToSsh.mockImplementation((async (input: { localDir: string; remoteDir: string }) => {
+      shipped[input.remoteDir] = {
+        entries: await readdir(input.localDir),
+        mcp: JSON.parse(await readFile(path.join(input.localDir, "mcp.json"), "utf8").catch(() => "null")),
+        settings: JSON.parse(await readFile(path.join(input.localDir, "settings.json"), "utf8").catch(() => "null")),
+      };
+    }) as never);
+
+    await execute({
+      runId: "run-mcp",
+      agent: { id: "agent-1", name: "Pi Builder", adapterType: "pi_local", adapterConfig: {} },
+      runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+      config: {
+        command: "pi",
+        model: "openai/gpt-5.4-mini",
+        extensions: ["/opt/pi/model-router"],
+      },
+      context: { paperclipWorkspace: { cwd: workspaceDir, source: "project_primary" } },
+      executionTransport: {
+        remoteExecution: {
+          host: "127.0.0.1",
+          port: 2222,
+          username: "fixture",
+          remoteWorkspacePath: "/remote/workspace",
+          remoteCwd: "/remote/workspace",
+          privateKey: "PRIVATE KEY",
+          knownHosts: "[127.0.0.1]:2222 ssh-ed25519 AAAA",
+          strictHostKeyChecking: true,
+        },
+      },
+      runtimeMcp: {
+        getServers: () => [
+          { name: "Paperclip projects", url: "https://paperclip.test/mcp", token: "run-token", connectionId: "c1" },
+        ],
+      },
+      onLog: async () => {},
+    });
+
+    const agentConfigDir = `${managedRemoteWorkspace}/.paperclip-runtime/pi/agentConfig`;
+    expect(shipped[agentConfigDir].mcp).toMatchObject({
+      mcpServers: { "paperclip-projects": { url: "https://paperclip.test/mcp", headers: { Authorization: "Bearer run-token" } } },
+    });
+    expect(shipped[agentConfigDir].settings).toEqual({ extensions: ["/opt/pi/model-router"] });
+    // Symlinks to local paths would dangle on the target.
+    expect(shipped[agentConfigDir].entries).not.toContain("auth.json");
+    expect(shipped[agentConfigDir].entries).not.toContain("git");
+    const call = runChildProcess.mock.calls[0] as unknown as [string, string, string[], { env: Record<string, string> }];
+    expect(call[3].env.PI_CODING_AGENT_DIR).toBe(agentConfigDir);
+    expect(call[2][call[2].indexOf("--tools") + 1]).toBe("read,bash,edit,write,grep,find,ls,mcp__paperclip_projects__*");
+    syncDirectoryToSsh.mockReset().mockResolvedValue(undefined);
   });
 
   it("resumes saved Pi sessions for remote SSH execution only when the identity matches", async () => {

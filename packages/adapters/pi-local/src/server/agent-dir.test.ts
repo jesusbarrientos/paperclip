@@ -149,7 +149,7 @@ describe("preparePiAgentDir", () => {
         extensions: ["/opt/model-router"],
         packages: ["npm:x@1"],
         piSettings: { defaultThinkingLevel: "low" },
-        agentFiles: { "agents-config.json": { modelRouter: {} } },
+        agentFiles: { "agents-config.json": { modelRouter: {} }, "NOTES.md": "plain text" },
       }),
       hostCredentialsDir: host,
     });
@@ -165,6 +165,7 @@ describe("preparePiAgentDir", () => {
       packages: ["npm:x@1"],
     });
     expect(JSON.parse(await fs.readFile(path.join(prepared.agentDir, "agents-config.json"), "utf8"))).toEqual({ modelRouter: {} });
+    expect(await fs.readFile(path.join(prepared.agentDir, "NOTES.md"), "utf8")).toBe("plain text");
     expect(await fs.readlink(path.join(prepared.skillsDir, "demo"))).toBe(skillSource);
     expect(await fs.readdir(prepared.skillsDir)).toEqual(["demo"]);
     expect(await fs.realpath(path.join(prepared.agentDir, "auth.json"))).toBe(await fs.realpath(path.join(host, "auth.json")));

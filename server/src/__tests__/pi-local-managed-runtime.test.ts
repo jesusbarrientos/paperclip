@@ -98,7 +98,10 @@ describe("pi_local managed runtime", () => {
 
   async function run(
     config: Record<string, unknown>,
-    options: { runtimeMcp?: Parameters<typeof execute>[0]["runtimeMcp"] } = {},
+    options: {
+      runtimeMcp?: Parameters<typeof execute>[0]["runtimeMcp"];
+      onLog?: Parameters<typeof execute>[0]["onLog"];
+    } = {},
   ) {
     const result = await execute({
       runId: "run-managed-1",
@@ -116,7 +119,7 @@ describe("pi_local managed runtime", () => {
       context: {},
       authToken: "run-jwt-token",
       runtimeMcp: options.runtimeMcp,
-      onLog: async () => {},
+      onLog: options.onLog ?? (async () => {}),
     });
     const snapshot = JSON.parse(await fs.readFile(snapshotPath, "utf8")) as Snapshot;
     return { result, snapshot };
@@ -198,6 +201,23 @@ describe("pi_local managed runtime", () => {
     expect(snapshot.hasAuth).toBe(false);
     expect(snapshot.env.ANTHROPIC_OAUTH_TOKEN).toBe("sk-ant-oat-managed");
     expect(snapshot.env.ANTHROPIC_API_KEY).toBe("");
+  });
+
+  it("skips a desired skill whose files are unavailable and warns instead of mounting a dangling link", async () => {
+    const logs: string[] = [];
+    const { snapshot } = await run(
+      {
+        paperclipRuntimeSkills: [
+          { key: "demo-skill", runtimeName: "demo-skill", source: skillDir },
+          { key: "gone-skill", runtimeName: "gone-skill", source: path.join(root, "gone"), sourceStatus: "missing" },
+        ],
+        paperclipSkillSync: { desiredSkills: ["demo-skill", "gone-skill"] },
+      },
+      { onLog: async (_stream, chunk) => void logs.push(chunk) },
+    );
+
+    expect(snapshot.skills).toEqual(["demo-skill"]);
+    expect(logs.join("")).toContain('skill "gone-skill" is enabled for this agent but its files are unavailable');
   });
 
   it("keeps working when the agent declares no MCP servers or extensions", async () => {
