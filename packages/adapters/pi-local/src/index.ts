@@ -29,6 +29,13 @@ Core fields:
 - command (string, optional): defaults to "pi"
 - env (object, optional): KEY=VALUE environment variables
 
+Managed runtime fields (all optional):
+- extensions (string[]): Pi extension files or directories loaded for this agent (written to the run's settings.json), e.g. a model-router extension
+- packages (array): Pi package sources (npm:, git: or local paths) installed into a per-agent package cache and loaded for this agent
+- piSettings (object): extra Pi settings merged into the run's settings.json (for example defaultThinkingLevel)
+- agentFiles (object): extra files written into the run's agent dir, file name to text or JSON content (for example "agents-config.json" for an extension's configuration)
+- tools (string): comma-separated Pi tool allowlist; defaults to the built-in tools plus every Paperclip-managed MCP server
+
 Operational fields:
 - timeoutSec (number, optional): run timeout in seconds
 - graceSec (number, optional): SIGTERM grace period in seconds
@@ -38,5 +45,8 @@ Notes:
 - Paperclip requires an explicit \`model\` value for \`pi_local\` agents.
 - Sessions are stored in ~/.pi/paperclips/ and resumed with --session.
 - All tools (read, bash, edit, write, grep, find, ls) are enabled by default.
+- Each run gets its own Paperclip-managed PI_CODING_AGENT_DIR (under the instance's agent state): mcp.json holds the MCP servers Paperclip manages for the run (connections, project tools), skills/ holds only the skills enabled for the agent, and settings.json holds the agent's extensions. Nothing is written to ~/.pi/agent and the host's global skills are not loaded (--no-skills).
+- With a Paperclip AI connection selected, the connection's credential is injected for the run (Anthropic subscription or API key, OpenAI/OpenRouter/xAI API keys) and host Pi credentials are not used. The model's provider must match the connection. OpenAI and xAI subscriptions are not supported by Pi.
+- Without a connection, the host's Pi login (auth.json in the host agent dir) is linked read-only into the run's agent dir.
 - Agent instructions are appended to Pi's system prompt via --append-system-prompt, while the user task is sent via -p.
 `;

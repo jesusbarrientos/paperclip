@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,8 +6,7 @@ import type {
   AdapterSkillSnapshot,
 } from "@paperclipai/adapter-utils";
 import {
-  buildPersistentSkillSnapshot,
-  ensurePaperclipSkillSymlink,
+  buildRuntimeMountedSkillSnapshot,
   readPaperclipRuntimeSkillEntries,
   readInstalledSkillTargets,
   resolveLegacyPaperclipDesiredSkillNames,
@@ -20,6 +18,8 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
+// Skills the operator installed themselves; listed read-only so the UI can show
+// them, but never touched: Paperclip mounts the agent's skills per run instead.
 function resolvePiSkillsHome(config: Record<string, unknown>) {
   const env =
     typeof config.env === "object" && config.env !== null && !Array.isArray(config.env)
@@ -35,16 +35,16 @@ async function buildPiSkillSnapshot(config: Record<string, unknown>): Promise<Ad
   const desiredSkills = resolveLegacyPaperclipDesiredSkillNames(config, availableEntries);
   const skillsHome = resolvePiSkillsHome(config);
   const installed = await readInstalledSkillTargets(skillsHome);
-  return buildPersistentSkillSnapshot({
+  return buildRuntimeMountedSkillSnapshot({
     adapterType: "pi_local",
     availableEntries,
     desiredSkills,
-    installed,
+    configuredDetail:
+      "Will be mounted into this agent's Paperclip-managed Pi skills directory on the next run.",
+    externalInstalled: installed,
+    externalLocationLabel: "~/.pi/agent/skills",
+    externalDetail: "Installed outside Paperclip management in the host Pi skills home; not loaded by Paperclip runs.",
     skillsHome,
-    locationLabel: "~/.pi/agent/skills",
-    missingDetail: "Configured but not currently linked into the Pi skills home.",
-    externalConflictDetail: "Skill name is occupied by an external installation.",
-    externalDetail: "Installed outside Paperclip management.",
   });
 }
 
@@ -52,34 +52,12 @@ export async function listPiSkills(ctx: AdapterSkillContext): Promise<AdapterSki
   return buildPiSkillSnapshot(ctx.config);
 }
 
+// Desired skills are stored by Paperclip and mounted per run; nothing is written
+// to the host's global Pi skills directory.
 export async function syncPiSkills(
   ctx: AdapterSkillContext,
-  desiredSkills: string[],
+  _desiredSkills: string[],
 ): Promise<AdapterSkillSnapshot> {
-  const availableEntries = await readPaperclipRuntimeSkillEntries(ctx.config, __moduleDir);
-  const desiredSet = new Set([
-    ...resolveLegacyPaperclipDesiredSkillNames({}, availableEntries),
-    ...desiredSkills,
-  ]);
-  const skillsHome = resolvePiSkillsHome(ctx.config);
-  await fs.mkdir(skillsHome, { recursive: true });
-  const installed = await readInstalledSkillTargets(skillsHome);
-  const availableByRuntimeName = new Map(availableEntries.map((entry) => [entry.runtimeName, entry]));
-
-  for (const available of availableEntries) {
-    if (!desiredSet.has(available.key)) continue;
-    const target = path.join(skillsHome, available.runtimeName);
-    await ensurePaperclipSkillSymlink(available.source, target);
-  }
-
-  for (const [name, installedEntry] of installed.entries()) {
-    const available = availableByRuntimeName.get(name);
-    if (!available) continue;
-    if (desiredSet.has(available.key)) continue;
-    if (installedEntry.targetPath !== available.source) continue;
-    await fs.unlink(path.join(skillsHome, name)).catch(() => {});
-  }
-
   return buildPiSkillSnapshot(ctx.config);
 }
 
