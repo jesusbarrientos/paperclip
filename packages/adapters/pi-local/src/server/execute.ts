@@ -32,18 +32,15 @@ import {
   asStringArray,
   parseObject,
   buildPaperclipEnv,
-  buildRuntimeToolsEnv,
   joinPromptSections,
   buildInvocationEnvForLogs,
   ensureAbsoluteDirectory,
-  ensurePaperclipSkillSymlink,
   ensurePathInEnv,
   refreshPaperclipWorkspaceEnvForExecution,
   isPaperclipSkillSourceMissing,
   readPaperclipRuntimeSkillEntries,
   readPaperclipIssueWorkModeFromContext,
   resolveLegacyPaperclipDesiredSkillNames,
-  removeMaintainerOnlySkillSymlinks,
   renderTemplate,
   hydrateFreshSessionHandoff,
   selectPaperclipPromptSections,
@@ -57,12 +54,19 @@ import { shellQuote } from "@paperclipai/adapter-utils/ssh";
 import { isPiUnknownSessionError, parsePiJsonl } from "./parse.js";
 import { ensurePiModelConfiguredAndAvailable } from "./models.js";
 import { preparePiRuntimeConfig } from "./runtime-config.js";
+import {
+  applyManagedAiCredentialToPiEnv,
+  preparePiAgentDir,
+  readPiExtensionConfig,
+  resolveHostPiAgentDir,
+  resolvePiRuntimeStateDir,
+  resolvePiToolSelection,
+} from "./agent-dir.js";
 import { SANDBOX_INSTALL_COMMAND } from "../index.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
 const PAPERCLIP_SESSIONS_DIR = path.join(os.homedir(), ".pi", "paperclips");
-const PI_AGENT_SKILLS_DIR = path.join(os.homedir(), ".pi", "agent", "skills");
 
 function firstNonEmptyLine(text: string): string {
   return (
@@ -85,45 +89,6 @@ function parseModelId(model: string | null): string | null {
   const trimmed = model.trim();
   if (!trimmed.includes("/")) return trimmed || null;
   return trimmed.slice(trimmed.indexOf("/") + 1).trim() || null;
-}
-
-async function ensurePiSkillsInjected(
-  onLog: AdapterExecutionContext["onLog"],
-  skillsEntries: Array<{ key: string; runtimeName: string; source: string }>,
-  desiredSkillNames?: string[],
-) {
-  const desiredSet = new Set(desiredSkillNames ?? skillsEntries.map((entry) => entry.key));
-  const selectedEntries = skillsEntries.filter((entry) => desiredSet.has(entry.key));
-  if (selectedEntries.length === 0) return;
-  await fs.mkdir(PI_AGENT_SKILLS_DIR, { recursive: true });
-  const removedSkills = await removeMaintainerOnlySkillSymlinks(
-    PI_AGENT_SKILLS_DIR,
-    selectedEntries.map((entry) => entry.runtimeName),
-  );
-  for (const skillName of removedSkills) {
-    await onLog(
-      "stderr",
-      `[paperclip] Removed maintainer-only Pi skill "${skillName}" from ${PI_AGENT_SKILLS_DIR}\n`,
-    );
-  }
-
-  for (const entry of selectedEntries) {
-    const target = path.join(PI_AGENT_SKILLS_DIR, entry.runtimeName);
-
-    try {
-      const result = await ensurePaperclipSkillSymlink(entry.source, target);
-      if (result === "skipped") continue;
-      await onLog(
-        "stderr",
-        `[paperclip] ${result === "repaired" ? "Repaired" : "Injected"} Pi skill "${entry.runtimeName}" into ${PI_AGENT_SKILLS_DIR}\n`,
-      );
-    } catch (err) {
-      await onLog(
-        "stderr",
-        `[paperclip] Failed to inject Pi skill "${entry.runtimeName}" into ${PI_AGENT_SKILLS_DIR}: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
-    }
-  }
 }
 
 async function buildPiSkillsDir(config: Record<string, unknown>): Promise<string> {
@@ -270,15 +235,22 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   const piSkillEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir);
   const desiredPiSkillNames = resolveLegacyPaperclipDesiredSkillNames(config, piSkillEntries);
-  if (!executionTargetIsRemote) {
-    await ensurePiSkillsInjected(onLog, piSkillEntries, desiredPiSkillNames);
+  const desiredPiSkillSet = new Set(desiredPiSkillNames);
+  const mountablePiSkillEntries = piSkillEntries.filter(
+    (entry) => desiredPiSkillSet.has(entry.key) && !isPaperclipSkillSourceMissing(entry),
+  );
+  for (const entry of piSkillEntries) {
+    if (!desiredPiSkillSet.has(entry.key) || !isPaperclipSkillSourceMissing(entry)) continue;
+    await onLog(
+      "stderr",
+      `[paperclip] Warning: skill "${entry.key}" is enabled for this agent but its files are unavailable and it was not mounted.\n`,
+    );
   }
 
   // Build environment
   const envConfig = parseObject(config.env);
   const env: Record<string, string> = {
     ...buildPaperclipEnv(agent),
-    ...buildRuntimeToolsEnv(ctx.runtimeTools),
   };
   env.PAPERCLIP_RUN_ID = runId;
 
@@ -330,24 +302,63 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   if (authToken) {
     env.PAPERCLIP_API_KEY = authToken;
   }
-  // Materialize custom Pi providers (PAPERCLIP_PI_PROVIDERS) into a managed
-  // PI_CODING_AGENT_DIR before runtimeEnv is computed, so both local validation
-  // and the spawned Pi process resolve models against the managed models.json.
+  // Managed AI connection: the credential arrives under the variable the other
+  // harnesses read; Pi reads Anthropic subscription tokens from its own name.
+  const managedAiNotes = applyManagedAiCredentialToPiEnv(env, config.managedAiConnection);
+  // Materialize custom Pi providers (PAPERCLIP_PI_PROVIDERS) into models.json
+  // before runtimeEnv is computed, so both local validation and the spawned Pi
+  // process resolve models against it.
   const preparedRuntimeConfig = await preparePiRuntimeConfig({ env });
-  const localAgentConfigDir = preparedRuntimeConfig.agentConfigDir ?? "";
-  if (localAgentConfigDir) {
-    env.PI_CODING_AGENT_DIR = localAgentConfigDir;
-  }
+  const runtimeMcpServers = ctx.runtimeMcp?.getServers() ?? [];
+  const extensionConfig = readPiExtensionConfig(config);
+  const hasExtensionConfig =
+    extensionConfig.extensions.length > 0 ||
+    extensionConfig.packages.length > 0 ||
+    Object.keys(extensionConfig.settings).length > 0 ||
+    Object.keys(extensionConfig.agentFiles).length > 0;
+  // Local runs always get a Paperclip-owned agent dir (isolated skills, MCP and
+  // settings per agent). Remote runs ship one only when there is something to
+  // ship, so a sandbox keeps its own Pi credentials otherwise.
+  const usesManagedAgentDir =
+    !executionTargetIsRemote ||
+    Boolean(preparedRuntimeConfig.agentConfigDir) ||
+    runtimeMcpServers.length > 0 ||
+    hasExtensionConfig;
+  let preparedAgentDir: Awaited<ReturnType<typeof preparePiAgentDir>> | null = null;
+  const cleanupPreparedPiRuntime = async () => {
+    await Promise.allSettled([preparedAgentDir?.cleanup(), preparedRuntimeConfig.cleanup()]);
+  };
   try {
-    // Prepend installed skill `bin/` dirs to PATH so an agent's bash tool can
+    if (usesManagedAgentDir) {
+      // Credentials: a managed AI connection or custom providers carry their own;
+      // otherwise reuse the operator's Pi login so a plain agent keeps working.
+      const hostCredentialsDir =
+        config.managedAiConnection || preparedRuntimeConfig.agentConfigDir
+          ? null
+          : resolveHostPiAgentDir({ configuredEnv: envConfig, processEnv: process.env });
+      preparedAgentDir = await preparePiAgentDir({
+        stateDir: resolvePiRuntimeStateDir(process.env, agent.id),
+        runId,
+        mcpServers: runtimeMcpServers,
+        skills: mountablePiSkillEntries,
+        extensionConfig,
+        hostCredentialsDir,
+        modelsJsonPath: preparedRuntimeConfig.agentConfigDir
+          ? path.join(preparedRuntimeConfig.agentConfigDir, "models.json")
+          : null,
+        remote: executionTargetIsRemote,
+      });
+      env.PI_CODING_AGENT_DIR = preparedAgentDir.agentDir;
+    }
+    const localAgentConfigDir = executionTargetIsRemote ? (preparedAgentDir?.agentDir ?? "") : "";
+    // Prepend mounted skill `bin/` dirs to PATH so an agent's bash tool can
     // invoke skill binaries (e.g. `paperclip-get-issue`) by name. Without this,
     // any pi_local agent whose AGENTS.md calls a skill command via bash hits
-    // exit 127 "command not found". Only include skills that ensurePiSkillsInjected
-    // actually linked — otherwise non-injected skills' binaries would be reachable
-    // to the agent.
-    const injectedSkillKeys = new Set(desiredPiSkillNames);
-    const skillBinDirs = piSkillEntries
-      .filter((entry) => injectedSkillKeys.has(entry.key) && entry.source.length > 0)
+    // exit 127 "command not found". Only include skills that were actually
+    // mounted for this agent — otherwise other skills' binaries would be
+    // reachable to the agent.
+    const skillBinDirs = mountablePiSkillEntries
+      .filter((entry) => entry.source.length > 0)
       .map((entry) => path.join(entry.source, "bin"));
     const mergedEnv = ensurePathInEnv({ ...process.env, ...env });
     const pathKey =
@@ -618,7 +629,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const sessionHandoffNote = asString(context.paperclipSessionHandoffMarkdown, "").trim();
 
     const commandNotes = (() => {
-      const notes = [...preparedRuntimeConfig.notes];
+      const notes = [...preparedRuntimeConfig.notes, ...(preparedAgentDir?.notes ?? []), ...managedAiNotes];
       if (!resolvedInstructionsFilePath) return notes;
       if (instructionsReadFailed) {
         notes.push(
@@ -647,9 +658,19 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       if (modelId) args.push("--model", modelId);
       if (thinking) args.push("--thinking", thinking);
 
-      args.push("--tools", "read,bash,edit,write,grep,find,ls");
+      args.push(
+        "--tools",
+        resolvePiToolSelection({
+          configuredTools: config.tools,
+          mcpServerNames: preparedAgentDir?.mcpServerNames ?? [],
+        }),
+      );
       args.push("--session", sessionFile);
-      args.push("--skill", remoteSkillsDir ?? PI_AGENT_SKILLS_DIR);
+      // Only the skills Paperclip mounted for this agent: ignore the operator's
+      // global skill homes (~/.pi/agent/skills, ~/.agents/skills).
+      args.push("--no-skills");
+      const skillsDirArg = remoteSkillsDir ?? preparedAgentDir?.skillsDir;
+      if (skillsDirArg) args.push("--skill", skillsDirArg);
 
       if (extraArgs.length > 0) args.push(...extraArgs);
 
@@ -881,6 +902,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
   } finally {
-    await preparedRuntimeConfig.cleanup();
+    await cleanupPreparedPiRuntime();
   }
 }

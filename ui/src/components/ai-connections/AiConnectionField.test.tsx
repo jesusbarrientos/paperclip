@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { AiManagedConnectionSummary } from "@paperclipai/shared";
-import { AiConnectionField } from "./AiConnectionField";
+import { AiConnectionField, aiProviderForAdapter } from "./AiConnectionField";
 import type { AiConnectionCredentialStep } from "./AiConnectionCredentialStep";
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), setDefault: vi.fn() }));
@@ -125,4 +125,25 @@ it("uses the server's connection-manager permission for company-wide access", as
   await mount([], true);
   click("Connect another account");
   expect(credentialProps).toMatchObject({ allAgents: true });
+});
+
+it("follows the model's provider for Pi, which can drive several", () => {
+  expect(aiProviderForAdapter("pi_local", "anthropic/claude-sonnet-4-5")).toBe("anthropic");
+  expect(aiProviderForAdapter("pi_local", "openai/gpt-5")).toBe("openai");
+  expect(aiProviderForAdapter("pi_local", "openrouter/openai/gpt-5")).toBe("openrouter");
+  expect(aiProviderForAdapter("pi_local", "xai/grok-4")).toBe("xai");
+  expect(aiProviderForAdapter("pi_local", "router/auto")).toBe("anthropic");
+  expect(aiProviderForAdapter("pi_local", "google/gemini-3")).toBeUndefined();
+  expect(aiProviderForAdapter("pi_local")).toBeUndefined();
+  expect(aiProviderForAdapter("claude_local")).toBe("anthropic");
+});
+
+it("renders Pi's connection picker for the provider of the chosen model", async () => {
+  mocks.list.mockResolvedValue({ currentUserId: "owner", connections: [], canManageConnections: true });
+  flushSync(() => root.render(<QueryClientProvider client={client}>
+    <AiConnectionField agentId="agent" agentName="Nova" adapterType="pi_local" model="openai/gpt-5" onChange={onChange} />
+  </QueryClientProvider>));
+  await settle();
+  expect(mocks.list).toHaveBeenCalled();
+  expect(document.body.textContent).toContain("OpenAI");
 });

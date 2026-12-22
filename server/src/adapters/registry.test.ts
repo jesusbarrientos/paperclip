@@ -72,7 +72,7 @@ describe("built-in runtime connection tool delivery", () => {
     ["openclaw_gateway", "invocation_context"],
     ["opencode_local", "environment"],
     ["paperclip_runner", "environment"],
-    ["pi_local", "environment"],
+    ["pi_local", "native_mcp"],
     ["process", "environment"],
     ["http", "invocation_context"],
   ] as const);

@@ -24,9 +24,27 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 
+const PI_MODEL_PROVIDERS: Record<string, AiProvider> = {
+  anthropic: "anthropic",
+  openai: "openai",
+  openrouter: "openrouter",
+  xai: "xai",
+};
+
+/**
+ * Pi drives any provider, so its connection follows the model's `<provider>/…`
+ * prefix. `router/*` models are virtual and run on the Anthropic connection.
+ */
+function aiProviderForPiModel(model?: string): AiProvider | undefined {
+  const prefix = model?.includes("/") ? model.slice(0, model.indexOf("/")) : "";
+  return prefix === "router" ? "anthropic" : PI_MODEL_PROVIDERS[prefix];
+}
+
 export function aiProviderForAdapter(
   adapterType: string,
+  model?: string,
 ): AiProvider | undefined {
+  if (adapterType === "pi_local") return aiProviderForPiModel(model);
   return (
     {
       claude_local: "anthropic",
@@ -59,7 +77,7 @@ export function AiConnectionField({
   readOnly?: boolean;
   routerAdapterType?: string;
 }) {
-  const provider = aiProviderForAdapter(adapterType);
+  const provider = aiProviderForAdapter(adapterType, model);
   const returnFocus = useRef<HTMLElement | null>(null);
   const restoreFocus = (event: Event) => { event.preventDefault(); returnFocus.current?.focus(); };
   const [adopting, setAdopting] = useState(false);
@@ -102,7 +120,7 @@ export function AiConnectionField({
   };
   const method: AiAuthMethod = (value && value.mode !== "router" && value.mode !== "responsible_user" ? value.method : undefined)
     ?? accounts.data?.connections.find((account) => account.provider === provider && account.isDefault)?.method
-    ?? (provider === "openrouter" ? "api_key" : "subscription");
+    ?? (provider === "openrouter" || (adapterType === "pi_local" && provider !== "anthropic") ? "api_key" : "subscription");
   const compatiblePools = agentId ? accounts.data?.pools?.filter(pool => pool.enabled && pool.members.some(member => isAiConnectionCompatible(member.binding, routerAdapterType ?? adapterType, member.profile.model, member.profile.provider, member.profile.acpxAgent))) ?? [] : [];
   if (!provider) return null;
   if (legacy && !value && !adopting)

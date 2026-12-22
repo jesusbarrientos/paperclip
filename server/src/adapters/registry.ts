@@ -853,7 +853,7 @@ const openCodeLocalAdapter: ServerAdapterModule = {
 
 const piLocalAdapter: ServerAdapterModule = {
   type: "pi_local",
-  runtimeToolDelivery: "environment",
+  runtimeToolDelivery: "native_mcp",
   execute: piExecute,
   testEnvironment: piTestEnvironment,
   listSkills: listPiSkills,

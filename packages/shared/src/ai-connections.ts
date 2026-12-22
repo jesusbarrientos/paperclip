@@ -81,30 +81,30 @@ export const AI_CONNECTION_CAPABILITIES: Record<
     name: "Claude",
     methods: {
       subscription: {
-        adapters: ["claude_local"],
+        adapters: ["claude_local", "pi_local"],
         envKey: "CLAUDE_CODE_OAUTH_TOKEN",
       },
-      api_key: { adapters: ["claude_local"], envKey: "ANTHROPIC_API_KEY" },
+      api_key: { adapters: ["claude_local", "pi_local"], envKey: "ANTHROPIC_API_KEY" },
     },
   },
   openai: {
     name: "OpenAI",
     methods: {
       subscription: { adapters: ["codex_local"], envKey: "CODEX_HOME" },
-      api_key: { adapters: ["codex_local"], envKey: "OPENAI_API_KEY" },
+      api_key: { adapters: ["codex_local", "pi_local"], envKey: "OPENAI_API_KEY" },
     },
   },
   openrouter: {
     name: "OpenRouter",
     methods: {
-      api_key: { adapters: ["opencode_local"], envKey: "OPENROUTER_API_KEY" },
+      api_key: { adapters: ["opencode_local", "pi_local"], envKey: "OPENROUTER_API_KEY" },
     },
   },
   xai: {
     name: "Grok",
     methods: {
       subscription: { adapters: ["grok_local"], envKey: "GROK_HOME" },
-      api_key: { adapters: ["grok_local"], envKey: "XAI_API_KEY" },
+      api_key: { adapters: ["grok_local", "pi_local"], envKey: "XAI_API_KEY" },
     },
   },
 };
@@ -127,6 +127,13 @@ export function isAiConnectionCompatible(
           : runnerProvider === "opencode"
             ? "opencode_local"
             : "unsupported";
+  // Pi routes by "<provider>/<model>" and can drive any provider, so the model's
+  // provider must be the one the connection signs in to. `router/*` models are
+  // virtual (a Pi extension picks the real model) and run on the connection.
+  if (adapterType === "pi_local" && typeof model === "string" && model.includes("/")) {
+    const modelProvider = model.slice(0, model.indexOf("/"));
+    if (modelProvider !== requirement.provider && modelProvider !== "router") return false;
+  }
   const methods = AI_CONNECTION_CAPABILITIES[requirement.provider].methods;
   const candidates = "mode" in requirement && requirement.mode === "responsible_user"
     ? Object.values(methods)
