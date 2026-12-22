@@ -33,6 +33,7 @@ fs.writeFileSync(${JSON.stringify(snapshotPath)}, JSON.stringify({
   env: {
     ANTHROPIC_OAUTH_TOKEN: process.env.ANTHROPIC_OAUTH_TOKEN,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
     CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN,
   },
 }));
@@ -218,6 +219,27 @@ describe("pi_local managed runtime", () => {
 
     expect(snapshot.skills).toEqual(["demo-skill"]);
     expect(logs.join("")).toContain('skill "gone-skill" is enabled for this agent but its files are unavailable');
+  });
+
+  it("runs router/auto on the managed connection alone, without host credentials or a second provider key", async () => {
+    const hostAgentDir = path.join(root, "host-agent");
+    await fs.mkdir(hostAgentDir, { recursive: true });
+    await fs.writeFile(path.join(hostAgentDir, "auth.json"), "{}");
+
+    const { result, snapshot } = await run({
+      model: "router/auto",
+      extensions: ["/opt/agents/model-router"],
+      agentFiles: { "agents-config.json": { modelRouter: { classifier: "anthropic/claude-haiku-4-5" } } },
+      env: { PI_CODING_AGENT_DIR: hostAgentDir, OPENROUTER_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-managed" },
+      managedAiConnection: { provider: "anthropic", method: "subscription", mode: "responsible_user" },
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(snapshot.argv).toEqual(expect.arrayContaining(["--provider", "router", "--model", "auto"]));
+    expect(snapshot.hasAuth).toBe(false);
+    expect(snapshot.env.ANTHROPIC_OAUTH_TOKEN).toBe("sk-ant-oat-managed");
+    expect(snapshot.env.OPENROUTER_API_KEY).toBe("");
+    expect(snapshot.agentsConfig).toEqual({ modelRouter: { classifier: "anthropic/claude-haiku-4-5" } });
   });
 
   it("keeps working when the agent declares no MCP servers or extensions", async () => {

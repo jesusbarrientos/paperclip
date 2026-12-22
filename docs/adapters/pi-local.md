@@ -76,6 +76,14 @@ Extensions are configured per agent. A model-router agent looks like:
 
 `router/auto` appears in `pi --list-models` only when the extension is loaded, which Paperclip guarantees by setting `PI_CODING_AGENT_DIR` before validating the model.
 
+### Router with a managed AI connection
+
+Each Paperclip instance has its own AI connection and Paperclip hands that single credential to Pi. The router runs on that provider only:
+
+- The classifier and every tier in `modelRouter` must use models of the connection's provider (for example all `anthropic/…` with an Anthropic connection). `router/*` models are accepted with any supported connection; the UI offers the Anthropic connection for them.
+- There is no second provider: other provider keys are blanked and host credentials are not linked, so leave out `modelRouter.fallback`. If the provider hits its usage limit the run fails instead of switching to OpenRouter.
+- OpenAI and xAI subscriptions are a follow-up; use API keys for those providers.
+
 ## Connecting it to the `agents` installer (DEV-27)
 
 `agents install <org> --harness paperclip` writes each agent's `adapter: { type, config }` from `harness.paperclip.adapter` (`shared/defaults.json`, org or profile override). To run a profile on pi_local:
@@ -88,7 +96,7 @@ Extensions are configured per agent. A model-router agent looks like:
 } } } } }
 ```
 
-The profile's `harness.pi.extensions` / `extensionConfig` map one-to-one to `extensions` / `agentFiles`. Two points need the installer side (not part of this adapter change):
+The profile's `harness.pi.extensions` / `extensionConfig` map one-to-one to `extensions` / `agentFiles` (drop `modelRouter.fallback`, see above). Two points need the installer side (not part of this adapter change):
 
 1. The package validator rejects machine paths, so `extensions` must either be a path that exists on the Paperclip host (for example the `agents` repo checked out or mounted in the container) or be replaced by a Pi `packages` entry such as `git:github.com/<owner>/agents@<tag>` once the extensions are published as a Pi package.
 2. Skills and instructions already travel in the company package; MCP servers come from Paperclip (connections, project tools), not from the profile's `mcp.json`.
