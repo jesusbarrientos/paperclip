@@ -1,4 +1,4 @@
-import { createUuid } from "./uuid";
+import { randomUuidV4 } from "./uuid";
 
 /**
  * `crypto.randomUUID` only exists in secure contexts (HTTPS, localhost, 127.0.0.1). On a plain-HTTP host such as
@@ -11,7 +11,8 @@ export function installCryptoRandomUuidPolyfill(target: { crypto?: Crypto } = gl
   const webCrypto = target.crypto;
   if (!webCrypto || typeof webCrypto.randomUUID === "function") return false;
   Object.defineProperty(webCrypto, "randomUUID", {
-    value: createUuid as Crypto["randomUUID"],
+    // Never createUuid here: it delegates to crypto.randomUUID, so it would call itself forever.
+    value: (() => randomUuidV4(webCrypto)) as Crypto["randomUUID"],
     configurable: true,
     writable: true,
   });
