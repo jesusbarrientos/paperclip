@@ -825,6 +825,8 @@ export interface Issue {
   completedAt: Date | null;
   cancelledAt: Date | null;
   hiddenAt: Date | null;
+  /** Planned calendar day as `YYYY-MM-DD`, or null when unscheduled. */
+  plannedDate?: string | null;
   sourceTrust?: SourceTrustMetadata | null;
   labelIds?: string[];
   labels?: IssueLabel[];
@@ -900,6 +902,7 @@ export type CompactIssue = Pick<
   | "startedAt"
   | "completedAt"
   | "cancelledAt"
+  | "plannedDate"
   | "createdAt"
   | "updatedAt"
 > & {

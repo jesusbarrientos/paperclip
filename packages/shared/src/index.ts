@@ -1963,6 +1963,7 @@ export {
   type CompanySearchExtractQuery,
   type CompanySearchQuery,
   createIssueSchema,
+  issuePlannedDateSchema,
   setIssueTitleSchema,
   type SetIssueTitle,
   createIssueInputSchema,

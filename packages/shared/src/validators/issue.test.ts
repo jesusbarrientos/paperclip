@@ -3,6 +3,7 @@ import { MAX_ISSUE_REQUEST_DEPTH } from "../index.js";
 import {
   addIssueCommentSchema,
   issueCommentMetadataSchema,
+  issuePlannedDateSchema,
   createIssueSchema,
   issueBlockedInboxAttentionSchema,
   resolveIssueRecoveryActionSchema,
@@ -630,5 +631,27 @@ describe("issue validators", () => {
     });
 
     expect(parsed.success).toBe(false);
+  });
+});
+
+describe("issue planned date", () => {
+  it("accepts real YYYY-MM-DD days, including leap days", () => {
+    for (const value of ["2026-12-22", "2028-02-29", "2026-01-01"]) {
+      expect(issuePlannedDateSchema.safeParse(value).success).toBe(true);
+    }
+  });
+
+  it("rejects malformed or impossible days", () => {
+    for (const value of ["2026-02-30", "2026-13-01", "2027-02-29", "22/12/2026", "2026-12-22T10:00:00Z", "", "tomorrow"]) {
+      expect(issuePlannedDateSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it("is optional and nullable on create and update so it can be cleared", () => {
+    expect(createIssueSchema.parse({ title: "Reel", plannedDate: "2026-12-22" }).plannedDate).toBe("2026-12-22");
+    expect(createIssueSchema.parse({ title: "Reel" }).plannedDate).toBeUndefined();
+    expect(updateIssueSchema.parse({ plannedDate: null }).plannedDate).toBeNull();
+    expect(updateIssueSchema.parse({ plannedDate: "2026-12-25" }).plannedDate).toBe("2026-12-25");
+    expect(updateIssueSchema.safeParse({ plannedDate: "2026-02-30" }).success).toBe(false);
   });
 });
