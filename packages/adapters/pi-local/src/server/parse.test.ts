@@ -20,6 +20,44 @@ describe("parsePiJsonl", () => {
     expect(parsed.finalMessage).toBe("Hello from Pi");
   });
 
+  it("keeps the reply when the run ends on a tool call with an empty assistant message", () => {
+    const reply = { role: "assistant", content: [{ type: "text", text: "¡Hola! ¿En qué te puedo ayudar?" }, { type: "toolCall", name: "bash" }] };
+    const toolResult = { role: "toolResult", content: [{ type: "text", text: "{\"status\":\"done\"}" }] };
+    const closing = { role: "assistant", content: [{ type: "thinking", thinking: "" }], stopReason: "stop" };
+    const stdout = [
+      { type: "turn_end", message: reply },
+      { type: "turn_end", message: closing },
+      { type: "agent_end", messages: [{ role: "user", content: "Hola" }, reply, toolResult, closing] },
+    ].map((event) => JSON.stringify(event)).join("\n");
+
+    expect(parsePiJsonl(stdout).finalMessage).toBe("¡Hola! ¿En qué te puedo ayudar?");
+  });
+
+  it("takes the latest non-empty assistant text from agent_end", () => {
+    const stdout = JSON.stringify({
+      type: "agent_end",
+      messages: [
+        { role: "assistant", content: "first" },
+        { role: "assistant", content: [{ type: "text", text: "second" }] },
+        { role: "assistant", content: [{ type: "text", text: "   " }] },
+        { role: "toolResult", content: "ignored" },
+        null,
+      ],
+    });
+
+    expect(parsePiJsonl(stdout).finalMessage).toBe("second");
+  });
+
+  it("keeps the turn_end reply when agent_end carries no assistant text", () => {
+    const stdout = [
+      { type: "turn_end", message: { role: "assistant", content: "from turn" } },
+      { type: "agent_end", messages: [{ role: "assistant", content: [] }] },
+      { type: "agent_end" },
+    ].map((event) => JSON.stringify(event)).join("\n");
+
+    expect(parsePiJsonl(stdout).finalMessage).toBe("from turn");
+  });
+
   it("parses streaming text deltas", () => {
     const stdout = [
       JSON.stringify({
