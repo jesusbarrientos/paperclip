@@ -7,6 +7,7 @@ import { assetsApi } from "@/api/assets";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { queryKeys } from "../lib/queryKeys";
+import { AgentResponseLanguageControl } from "@/components/AgentResponseLanguageControl";
 import { InboxAgentPolicyControl } from "@/components/InboxAgentPolicyControl";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card } from "@/components/ui/card";
@@ -265,6 +266,8 @@ export function ProfileSettings() {
             </Button>
           </div>
         </form>
+
+        <AgentResponseLanguageControl />
 
         <InboxAgentPolicyControl />
       </section>

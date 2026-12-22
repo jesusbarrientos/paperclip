@@ -3958,3 +3958,22 @@ describe("wake continuation comment ownership", () => {
     expect(legacy).toContain(`"objective":"${objective}"`);
   });
 });
+
+describe("selectPaperclipPromptSections response language", () => {
+  it("adds the language note to the task context on fresh and resumed sessions", async () => {
+    const { selectPaperclipPromptSections } = await import("./server-utils.js");
+    const context = { paperclipResponseLanguage: "es", paperclipTaskMarkdown: "# Task" };
+    for (const resumedSession of [false, true]) {
+      const { taskContextNote, wakePrompt } = selectPaperclipPromptSections(context, { resumedSession });
+      expect(taskContextNote).toContain("# Task");
+      expect(taskContextNote).toContain("in Spanish");
+      expect(wakePrompt).toBe("");
+    }
+  });
+
+  it("injects only the note when there is no task markdown, and nothing when unset", async () => {
+    const { selectPaperclipPromptSections } = await import("./server-utils.js");
+    expect(selectPaperclipPromptSections({ paperclipResponseLanguage: "en" }).taskContextNote).toContain("in English");
+    expect(selectPaperclipPromptSections({}).taskContextNote).toBe("");
+  });
+});

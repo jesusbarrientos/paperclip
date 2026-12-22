@@ -7,6 +7,7 @@ import {
   DEFAULT_BACKUP_RETENTION,
 } from "../types/instance.js";
 import { feedbackDataSharingPreferenceSchema } from "./feedback.js";
+import { agentResponseLanguageSchema } from "./agent-preferences.js";
 import { shapeWithoutDefaults } from "./partial.js";
 
 function presetSchema<T extends readonly number[]>(presets: T, label: string) {
@@ -28,6 +29,7 @@ export const instanceGeneralSettingsSchema = z.object({
     DEFAULT_FEEDBACK_DATA_SHARING_PREFERENCE,
   ),
   backupRetention: backupRetentionPolicySchema.default(DEFAULT_BACKUP_RETENTION),
+  agentResponseLanguage: agentResponseLanguageSchema.nullable().default(null),
 }).strict();
 
 export const patchInstanceGeneralSettingsSchema = z

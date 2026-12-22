@@ -19,6 +19,8 @@ export interface InstanceGeneralSettings {
   censorUsernameInLogs: boolean;
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
   backupRetention: BackupRetentionPolicy;
+  /** Default agent response language code; null = no directive. */
+  agentResponseLanguage: string | null;
 }
 
 export interface InstanceExperimentalSettings {
@@ -129,4 +131,13 @@ export interface InstanceSettings {
   experimental: InstanceExperimentalSettings;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface UserAgentPreferences {
+  /** The user's own choice; null when they follow the instance default. */
+  responseLanguage: string | null;
+  /** Instance default that applies when `responseLanguage` is null. */
+  instanceDefaultLanguage: string | null;
+  /** What agents actually use for this user. */
+  effectiveLanguage: string | null;
 }
