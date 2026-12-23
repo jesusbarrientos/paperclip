@@ -459,6 +459,8 @@ interface AcpxPreparedRuntime {
   timeoutResolution: AdapterExecutionTargetTimeoutResolution;
   sessionKey: string;
   fingerprint: string;
+  /** Per-field hashes of the fingerprint identity, saved so a later mismatch can name what changed. */
+  fingerprintParts: Record<string, string>;
   agentCommand: string | null;
   agentRegistry: AcpAgentRegistry;
   processSessionBridge: AdapterExecutionTargetProcessSessionBridgeHandle | null;
@@ -542,6 +544,104 @@ function shortHash(value: unknown): string {
  */
 export function buildSessionFingerprint(identity: SessionFingerprintIdentity): string {
   return shortHash(identity);
+}
+
+/**
+ * Per-field hashes of the fingerprint identity. They are stored with the
+ * session so that, when a later run cannot resume, the log can say which field
+ * changed instead of only "does not match".
+ */
+export function buildSessionFingerprintParts(identity: SessionFingerprintIdentity): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(identity).map(([key, value]) => [key, shortHash(value)]),
+  );
+}
+
+function changedFingerprintParts(saved: unknown, current: Record<string, string>): string[] {
+  const previous = parseObject(saved);
+  if (Object.keys(previous).length === 0) return [];
+  return Object.keys(current).filter((key) => previous[key] !== current[key]);
+}
+
+// The server mints a throwaway credential home for every managed AI run and
+// points these variables at it. The path differs on each run, so it is not part
+// of the conversation identity (the server applies the same rule to its own
+// config fingerprint in `managedAiSessionFingerprintConfig`).
+const MANAGED_AI_HOME_ENV_KEYS = [
+  "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR",
+] as const;
+const MANAGED_AI_CREDENTIAL_ENV_KEYS = [
+  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN",
+  "OPENAI_API_KEY", "CODEX_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "GROK_API_KEY",
+  "OPENCODE_AUTH_JSON", "OPENCODE_CONFIG_CONTENT",
+] as const;
+
+/**
+ * The env that identifies a managed-AI session: the per-run home paths and, when
+ * the server supplies a stable `sessionIdentity`, the credential values are
+ * replaced by placeholders. A different connection, user, secret, or rotation
+ * epoch still changes `sessionIdentity`, so it still starts a fresh session.
+ */
+export function managedAiSessionEnvIdentity(
+  env: Record<string, string>,
+  managed: Record<string, unknown>,
+): Record<string, unknown> {
+  const sessionIdentity = asString(managed.sessionIdentity, "");
+  const home = env.HOME ? path.resolve(env.HOME) : "";
+  const stable: Record<string, string> = { ...env };
+  if (home) {
+    for (const key of MANAGED_AI_HOME_ENV_KEYS) {
+      const value = stable[key];
+      if (!value) continue;
+      const resolved = path.resolve(value);
+      if (resolved === home) stable[key] = "<managed-ai-home>";
+      else if (resolved.startsWith(`${home}${path.sep}`)) {
+        stable[key] = `<managed-ai-home>${path.sep}${path.relative(home, resolved)}`;
+      }
+    }
+  }
+  if (sessionIdentity) {
+    for (const key of MANAGED_AI_CREDENTIAL_ENV_KEYS) {
+      if (stable[key]) stable[key] = "<managed-ai-credential>";
+    }
+  }
+  return { env: stable, connection: sessionIdentity || asString(managed.identity, "") };
+}
+
+/**
+ * Claude keeps each conversation as a transcript under
+ * `$CLAUDE_CONFIG_DIR/projects`, and `session/load` reads it from there. A
+ * managed AI run points `CLAUDE_CONFIG_DIR` at a credential home that the server
+ * deletes when the run ends, so the transcript disappeared with it and the next
+ * run could never resume (DEV-45). Link `projects` to a directory in the agent's
+ * state dir, which outlives the run; deleting the home removes only the link.
+ * The credentials stay in the home. An existing `projects` entry is never
+ * replaced.
+ */
+async function keepClaudeTranscriptsAcrossRuns(input: {
+  claudeConfigDir: string;
+  stateDir: string;
+  onLog: AdapterExecutionContext["onLog"];
+}): Promise<void> {
+  const link = path.join(input.claudeConfigDir, "projects");
+  const durable = path.join(input.stateDir, "claude-projects");
+  try {
+    await fs.mkdir(durable, { recursive: true, mode: 0o700 });
+    await fs.mkdir(input.claudeConfigDir, { recursive: true, mode: 0o700 });
+    await fs.symlink(durable, link, "dir");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      const existing = await fs.lstat(link).catch(() => null);
+      if (existing?.isSymbolicLink()) return;
+    }
+    await input.onLog(
+      "stderr",
+      `[paperclip] Claude transcripts stay in the run home and will not survive the run: ${
+        err instanceof Error ? err.message : String(err)
+      }\n`,
+    );
+  }
 }
 
 /**
@@ -1555,6 +1655,7 @@ function buildSessionParams(input: {
     mode: prepared.mode,
     stateDir: prepared.stateDir,
     configFingerprint: prepared.fingerprint,
+    fingerprintParts: prepared.fingerprintParts,
     mcpFingerprint: shortHash(prepared.mcpIdentity),
     ...(prepared.requestedModel ? { model: prepared.requestedModel } : {}),
     ...(prepared.requestedThinkingEffort ? { thinkingEffort: prepared.requestedThinkingEffort } : {}),
@@ -2003,6 +2104,7 @@ async function buildRuntime(input: {
   // `env` above and are never present in shapedEnvConfig, so they inherently
   // stay out of the hash and don't reset the session every heartbeat.
   const resolvedAdapterEnv: Record<string, string> = {};
+  const managedAiConnection = config.managedAiConnection ? parseObject(config.managedAiConnection) : null;
   const scratch = parseObject(context.paperclipScratch);
   const scratchKeys = scratch.type === "heartbeat_run" && typeof scratch.dir === "string"
     ? new Set(["PAPERCLIP_RUN_SCRATCH_DIR", "PAPERCLIP_TASK_SCRATCH_DIR", "PAPERCLIP_SCRATCH_DIR", "PAPERCLIP_TMPDIR",
@@ -2080,6 +2182,13 @@ async function buildRuntime(input: {
       // still receives this run's actual AGENT_HOME.
       agentHome: asString(workspaceContext.agentHomeForPermissions, agentHome)
     });
+    if (managedAiConnection && !executionTargetIsRemote && env.CLAUDE_CONFIG_DIR) {
+      await keepClaudeTranscriptsAcrossRuns({
+        claudeConfigDir: env.CLAUDE_CONFIG_DIR,
+        stateDir,
+        onLog: input.ctx.onLog,
+      });
+    }
     skillCommandNotes.push(
       `Wrote Paperclip-managed Claude settings to ${paperclipClaudeSettings.filePath} (defaultMode=${paperclipClaudeSettings.defaultMode}${
         paperclipClaudeSettings.overrodeDontAsk ? "; overrode user dontAsk" : ""
@@ -2231,9 +2340,12 @@ async function buildRuntime(input: {
     // that sources the latest env. secretManifestHash alone misses plain-value
     // edits and same-version secret rotations. Per-wake runtime vars never enter
     // resolvedAdapterEnv, so they don't churn the fingerprint every heartbeat.
-    adapterEnvHash: shortHash(resolvedAdapterEnv),
+    adapterEnvHash: shortHash(managedAiConnection
+      ? managedAiSessionEnvIdentity(resolvedAdapterEnv, managedAiConnection)
+      : resolvedAdapterEnv),
   };
   const fingerprint = buildSessionFingerprint(fingerprintIdentity);
+  const fingerprintParts = buildSessionFingerprintParts(fingerprintIdentity);
   const taskKey = asString(input.ctx.runtime.taskKey, "") || wakeTaskId || workspaceId || "default";
   // Company, agent, and task identity for the outer session key. These parts
   // stay out of the fingerprint hash.
@@ -2575,6 +2687,7 @@ async function buildRuntime(input: {
     timeoutResolution,
     sessionKey,
     fingerprint,
+    fingerprintParts,
     agentCommand,
     agentRegistry,
     processSessionBridge,
@@ -4334,7 +4447,12 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         if (!canResume && asString(previousParams.runtimeSessionName, "")) {
           await ctx.onLog(
             "stdout",
-            `[paperclip] ACPX session "${asString(previousParams.runtimeSessionName, "")}" does not match the current agent/cwd/mode/runtime identity; starting fresh in "${prepared.cwd}".\n`,
+            `[paperclip] ACPX session "${asString(previousParams.runtimeSessionName, "")}" does not match the current agent/cwd/mode/runtime identity${
+              (() => {
+                const changed = changedFingerprintParts(previousParams.fingerprintParts, prepared.fingerprintParts);
+                return changed.length > 0 ? ` (changed: ${changed.join(", ")})` : "";
+              })()
+            }; starting fresh in "${prepared.cwd}".\n`,
           );
         }
 
