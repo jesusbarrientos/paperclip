@@ -1,3 +1,5 @@
+// Must run before any module calls crypto.randomUUID (plain-HTTP hosts are not secure contexts).
+import "./lib/crypto-random-uuid-polyfill";
 import * as React from "react";
 import { StrictMode } from "react";
 import * as ReactDOM from "react-dom";
