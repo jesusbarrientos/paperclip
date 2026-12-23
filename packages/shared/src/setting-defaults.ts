@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { shapeWithoutDefaults } from "./validators/partial.js";
 import { instanceGeneralSettingsSchema } from "./validators/instance.js";
 import type { InstanceGeneralSettings } from "./types/instance.js";
 
@@ -30,6 +32,7 @@ export const SETTING_DEFAULTS_ENV_KEY = "PAPERCLIP_SETTING_DEFAULTS";
 /** Instance → General fields whose schema default an operator may replace. */
 export const DEFAULTABLE_GENERAL_SETTINGS = [
   "feedbackDataSharingPreference",
+  "agentResponseLanguage",
 ] as const;
 
 export type DefaultableGeneralSetting = (typeof DEFAULTABLE_GENERAL_SETTINGS)[number];
@@ -45,11 +48,15 @@ export interface ParsedSettingDefaults {
   unknown: string[];
 }
 
-const defaultableFieldsSchema = instanceGeneralSettingsSchema
-  .pick(
-    Object.fromEntries(DEFAULTABLE_GENERAL_SETTINGS.map((key) => [key, true])) as {
-      [K in DefaultableGeneralSetting]: true;
-    },
+const defaultableFieldsSchema = z
+  .object(
+    shapeWithoutDefaults(
+      instanceGeneralSettingsSchema.pick(
+        Object.fromEntries(DEFAULTABLE_GENERAL_SETTINGS.map((key) => [key, true])) as {
+          [K in DefaultableGeneralSetting]: true;
+        },
+      ).shape,
+    ),
   )
   .partial();
 
@@ -115,7 +122,7 @@ export function applyOperatorGeneralDefaults(
     if (value === undefined) continue;
     if (general[key] === schemaDefaults[key] && general[key] !== value) {
       next ??= { ...general };
-      next[key] = value;
+      (next as unknown as Record<string, unknown>)[key] = value;
     }
   }
   return next ?? general;
@@ -156,7 +163,7 @@ export function stripOperatorGeneralEchoes(
       next[key] !== schemaDefaults[key]
     ) {
       result ??= { ...next };
-      result[key] = schemaDefaults[key];
+      (result as unknown as Record<string, unknown>)[key] = schemaDefaults[key];
     }
   }
   return result ?? next;

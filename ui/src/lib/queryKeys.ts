@@ -581,6 +581,9 @@ export const queryKeys = {
     mine: () =>
       ["inbox-agent-policy", "me"] as const,
   },
+  userAgentPreferences: {
+    mine: () => ["user-agent-preferences", "me"] as const,
+  },
   sidebarPreferences: {
     projectOrder: (userId: string) =>
       ["sidebar-preferences", "project-order", userId] as const,

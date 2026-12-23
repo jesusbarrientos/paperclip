@@ -4,7 +4,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONNECTION_INTENT_AGENT_GUIDANCE } from "@paperclipai/shared";
+import {
+  CONNECTION_INTENT_AGENT_GUIDANCE,
+  PAPERCLIP_RESPONSE_LANGUAGE_CONTEXT_KEY,
+  renderAgentResponseLanguageNote,
+} from "@paperclipai/shared";
 import { sanitizeRemoteExecutionEnv } from "./remote-execution-env.js";
 import {
   buildLocalProcessSandboxSpawnTarget,
@@ -2221,7 +2225,12 @@ export function selectPaperclipPromptSections(
     nativeWakeReaderAvailable?: boolean;
   } = {},
 ): { taskContextNote: string; wakePrompt: string } {
-  const taskContextNote = selectPaperclipTaskMarkdown(context, options);
+  // Appended to the task note (not the wake prompt) so it applies on fresh and
+  // resumed sessions without changing resume-delta decisions.
+  const taskContextNote = joinPromptSections([
+    selectPaperclipTaskMarkdown(context, options),
+    renderAgentResponseLanguageNote(context?.[PAPERCLIP_RESPONSE_LANGUAGE_CONTEXT_KEY]),
+  ]);
   return {
     taskContextNote,
     wakePrompt: renderPaperclipWakePrompt(context?.paperclipWake, {

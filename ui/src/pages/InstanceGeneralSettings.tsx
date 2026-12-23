@@ -14,6 +14,7 @@ import { ModeBadge } from "@/components/access/ModeBadge";
 import { Button } from "../components/ui/button";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { queryKeys } from "../lib/queryKeys";
+import { AgentResponseLanguageSelect } from "@/components/AgentResponseLanguageSelect";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { cn } from "../lib/utils";
 import { useSignOut } from "@/hooks/useSignOut";
@@ -77,6 +78,7 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
 
   const censorUsernameInLogs = generalQuery.data?.censorUsernameInLogs === true;
   const feedbackDataSharingPreference = generalQuery.data?.feedbackDataSharingPreference ?? "prompt";
+  const agentResponseLanguage = generalQuery.data?.agentResponseLanguage ?? null;
   const backupRetention: BackupRetentionPolicy = generalQuery.data?.backupRetention ?? DEFAULT_BACKUP_RETENTION;
   const hiddenSettings = new Set(healthQuery.data?.hiddenSettings ?? []);
   const showDeploymentStatus = !hiddenSettings.has("instance.general.deploymentStatus");
@@ -278,6 +280,29 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
         </div>
       </section>
       )}
+
+      <section>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <h2 className="text-sm font-semibold">Agent response language</h2>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Default language agents reply in. Each user can override it in their profile. Applied
+              on the next run; no agent instructions are edited.
+            </p>
+          </div>
+          <AgentResponseLanguageSelect
+            id="instance-agent-response-language"
+            value={agentResponseLanguage}
+            noneLabel="Not set (agents' own instructions)"
+            disabled={updateGeneralMutation.isPending}
+            onChange={(value) =>
+              updateGeneralMutation.mutate({
+                agentResponseLanguage: value as PatchInstanceGeneralSettings["agentResponseLanguage"],
+              })
+            }
+          />
+        </div>
+      </section>
 
       {showFeedbackDataSharing && (
       <section>
