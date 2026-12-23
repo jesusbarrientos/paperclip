@@ -3958,3 +3958,76 @@ describe("wake continuation comment ownership", () => {
     expect(legacy).toContain(`"objective":"${objective}"`);
   });
 });
+
+describe("resume delta size", () => {
+  const body = "# Continuation Summary\n\n- Issue: PAP-9\n\n## Next Action\n\n- Resume.";
+  const payload = {
+    reason: "issue_reopened_via_comment",
+    issue: { id: "issue-1", identifier: "PAP-9", title: "Task", status: "in_progress", description: null },
+    comments: [{ id: "comment-new", body: "Now what about HTTPS?" }],
+    commentWindow: { requestedCount: 1, includedCount: 1, missingCount: 0 },
+    fallbackFetchNeeded: false,
+    checkedOutByHarness: true,
+    continuationSummary: { body, bodyTruncated: false },
+    executionContinuation: {
+      version: 1,
+      issueId: "issue-1",
+      trigger: { reason: "issue_reopened_via_comment", interactionId: null, sourceRunId: null },
+      originCommentIds: ["comment-new"],
+      objective: "Answer.",
+      messages: [],
+      resumeDelta: {
+        baseRunId: "run-old",
+        messages: [{
+          id: "comment-new", authorType: "user", authorId: "u", body: "Now what about HTTPS?",
+          createdAt: "2026-09-21T00:00:00.000Z", updatedAt: "2026-09-21T00:00:00.000Z", deleted: false, sourceTrust: null,
+        }],
+      },
+      interactionOutcomes: [],
+      completedActions: [],
+      completedWork: body,
+      recoveryOutcomes: [],
+      unresolvedInteractionIds: [],
+      coverage: { kind: "full_task_history", throughCommentId: null, summaryThroughCommentId: null },
+    },
+  };
+
+  it("sends the continuation summary once and drops empty bookkeeping on resumed turns", () => {
+    const resumed = renderPaperclipWakePrompt(payload, { resumedSession: true });
+    const fresh = renderPaperclipWakePrompt(payload, { resumedSession: false });
+    expect(resumed.split("## Next Action").length - 1).toBe(1);
+    expect(resumed).not.toContain("Issue continuation summary:");
+    expect(resumed).not.toContain('"interactionOutcomes":[]');
+    expect(resumed).not.toContain('"version":1');
+    expect(resumed).not.toContain("The harness already checked out");
+    expect(resumed).toContain("- checkout: already claimed by the harness for this run");
+    // Instructions that shape the answer survive.
+    expect(resumed).toContain("Now what about HTTPS?");
+    expect(resumed).toContain("Do not repeat completed actions");
+    expect(resumed).toContain("Clarification is not approval");
+    expect(resumed).toContain("Fetch the API thread only when `fallbackFetchNeeded` is true");
+    expect(resumed.length).toBeLessThan(fresh.length);
+  });
+
+  it("keeps a differing continuation summary section when it is not in the evidence", () => {
+    const prompt = renderPaperclipWakePrompt(
+      { ...payload, continuationSummary: { body: "Different summary", bodyTruncated: false } },
+      { resumedSession: true },
+    );
+    expect(prompt).toContain("Issue continuation summary:");
+    expect(prompt).toContain("Different summary");
+  });
+
+  it("omits the evidence block on a resumed turn when it would be empty", () => {
+    const prompt = renderPaperclipWakePrompt(
+      {
+        ...payload,
+        continuationSummary: null,
+        executionContinuation: { ...payload.executionContinuation, completedWork: null, interactionOutcomes: undefined },
+      },
+      { resumedSession: true },
+    );
+    expect(prompt).not.toContain("### Untrusted continuation evidence");
+    expect(prompt).toContain("Now what about HTTPS?");
+  });
+});

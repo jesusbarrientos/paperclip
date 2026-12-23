@@ -228,7 +228,13 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
     if (message) {
       const content = message.content as string | Array<{ type: string; text?: string; thinking?: string }>;
       const { text, thinking } = extractTextContent(content);
-      
+      const role = asString(message.role);
+
+      // The prompt sent to the agent is a user message; it is not agent output.
+      if (role === "user") return text ? [{ kind: "user", ts, text }] : [];
+      // Tool results are emitted from tool_execution_end.
+      if (role === "toolResult") return [];
+
       const entries: TranscriptEntry[] = [];
       
       // Emit final thinking block if present

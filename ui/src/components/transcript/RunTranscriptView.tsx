@@ -900,6 +900,20 @@ export function keyTranscriptBlocks(blocks: TranscriptBlock[]): Array<{ block: T
   });
 }
 
+const HARNESS_PROMPT_TITLES: Array<[string, string]> = [
+  ["## Paperclip Resume Delta", "Resume delta"],
+  ["## Paperclip Wake Payload", "Wake payload"],
+];
+
+/** Title of a Paperclip-generated wake/resume prompt, or null for a real user message. */
+export function harnessPromptTitle(text: string): string | null {
+  const head = text.trimStart();
+  for (const [prefix, title] of HARNESS_PROMPT_TITLES) {
+    if (head.startsWith(prefix)) return title;
+  }
+  return null;
+}
+
 function TranscriptMessageBlock({
   block,
   density,
@@ -911,6 +925,27 @@ function TranscriptMessageBlock({
 }) {
   const isAssistant = block.role === "assistant";
   const compact = density === "compact";
+  const harnessPrompt = !isAssistant ? harnessPromptTitle(block.text) : null;
+
+  if (harnessPrompt) {
+    // Wake / resume prompts are harness boilerplate: folded by default,
+    // openable to debug exactly what the agent received.
+    return (
+      <details className="group rounded-md border border-border/50 bg-muted/20 px-2 py-1">
+        <summary className="flex cursor-pointer list-none items-center gap-2 text-(length:--text-micro) font-semibold uppercase tracking-(--tracking-caps) text-muted-foreground">
+          <User className={compact ? "h-3.5 w-3.5" : "h-4 w-4"} />
+          <span>{harnessPrompt}</span>
+          <span className="font-normal normal-case tracking-normal text-muted-foreground/70">
+            {block.text.length.toLocaleString("en-US")} chars
+          </span>
+          <ChevronDown className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+        </summary>
+        <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words text-(length:--text-micro) leading-5 text-foreground/80">
+          {block.text}
+        </pre>
+      </details>
+    );
+  }
 
   return (
     <div>
