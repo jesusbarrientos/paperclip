@@ -19,7 +19,11 @@ import {
   describeAdapterExecutionTarget,
   resolveAdapterExecutionTargetCwd,
 } from "@paperclipai/adapter-utils/execution-target";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { discoverPiModelsCached } from "./models.js";
+import { applyManagedAiCredentialToPiEnv, preparePiAgentDir, readPiExtensionConfig, resolveHostPiAgentDir } from "./agent-dir.js";
 import { parsePiJsonl } from "./parse.js";
 import { SANDBOX_INSTALL_COMMAND } from "../index.js";
 
@@ -78,7 +82,52 @@ function buildPiModelDiscoveryFailureCheck(message: string): AdapterEnvironmentC
   };
 }
 
+/**
+ * Probes must see what a run sees: the agent's own extensions (a `router/auto`
+ * model only exists once the model-router extension is loaded) and, under a
+ * managed AI connection, only that connection's credential. Local targets get a
+ * throwaway Paperclip-managed agent dir; remote targets are probed as they are.
+ */
 export async function testEnvironment(
+  ctx: AdapterEnvironmentTestContext,
+): Promise<AdapterEnvironmentTestResult> {
+  const config = parseObject(ctx.config);
+  const extensionConfig = readPiExtensionConfig(config);
+  const hasExtensionConfig =
+    extensionConfig.extensions.length > 0 ||
+    extensionConfig.packages.length > 0 ||
+    Object.keys(extensionConfig.settings).length > 0 ||
+    Object.keys(extensionConfig.agentFiles).length > 0;
+  const isRemote = ctx.executionTarget?.kind === "remote";
+  if (isRemote || (!hasExtensionConfig && !config.managedAiConnection)) return runEnvironmentTest(ctx);
+
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-pi-envtest-"));
+  try {
+    const env = normalizeEnv(parseObject(config.env));
+    const notes = applyManagedAiCredentialToPiEnv(env, config.managedAiConnection);
+    const prepared = await preparePiAgentDir({
+      stateDir,
+      runId: "envtest",
+      mcpServers: [],
+      skills: [],
+      extensionConfig,
+      // Same rule as a run: a managed connection carries its own credential, otherwise the operator's Pi login.
+      hostCredentialsDir: config.managedAiConnection
+        ? null
+        : resolveHostPiAgentDir({ configuredEnv: parseObject(config.env), processEnv: process.env }),
+    });
+    env.PI_CODING_AGENT_DIR = prepared.agentDir;
+    const result = await runEnvironmentTest({ ...ctx, config: { ...config, env } });
+    for (const note of [...notes, ...prepared.notes.filter((n) => n.startsWith("Ignored"))]) {
+      result.checks.unshift({ code: "pi_agent_dir_note", level: "info", message: note });
+    }
+    return result;
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+}
+
+async function runEnvironmentTest(
   ctx: AdapterEnvironmentTestContext,
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];
