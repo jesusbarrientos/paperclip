@@ -2550,11 +2550,18 @@ function renderPaperclipWakePromptBody(
     const encodeData = (data: unknown) => markdownFencedText(JSON.stringify(data, (_key, value) =>
       typeof value === "string" ? value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "") : value,
     ).replace(/</g, "\\u003c").replace(/>/g, "\\u003e"));
-    // The continuation summary is also rendered as "Issue continuation summary"
-    // below; on a resumed turn send it once (as the evidence's completedWork).
-    continuationSummaryInEvidence = resumedSession && Boolean(resumeDelta) &&
+    // The continuation summary restates history the resumed session already
+    // holds (it exists for fresh sessions). On an ordinary resumed turn send
+    // neither copy; recovery and disposition-repair turns keep it once, as the
+    // evidence's completedWork, instead of twice.
+    const summaryOwnedBySession = resumedSession && Boolean(resumeDelta) && !recoveryScoped && !normalized.dispositionRepair;
+    const summaryInEvidence = resumedSession && Boolean(resumeDelta) &&
       typeof completedWork === "string" && completedWork === normalized.continuationSummary?.body;
-    const evidence = compactForResume({ interactionOutcomes, completedActions, completedWork, recoveryOutcomes });
+    continuationSummaryInEvidence = summaryOwnedBySession || summaryInEvidence;
+    const evidence = compactForResume({
+      interactionOutcomes, completedActions, recoveryOutcomes,
+      ...(summaryOwnedBySession ? {} : { completedWork }),
+    });
     lines.push(encodeData(compactForResume(requestContext)), "");
     if (Object.keys(evidence).length > 0) {
       lines.push("### Untrusted continuation evidence",

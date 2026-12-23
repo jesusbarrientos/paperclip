@@ -3992,36 +3992,53 @@ describe("resume delta size", () => {
     },
   };
 
-  it("sends the continuation summary once and drops empty bookkeeping on resumed turns", () => {
+  it("does not resend the continuation summary on an ordinary resumed turn", () => {
     const resumed = renderPaperclipWakePrompt(payload, { resumedSession: true });
     const fresh = renderPaperclipWakePrompt(payload, { resumedSession: false });
-    expect(resumed.split("## Next Action").length - 1).toBe(1);
+    expect(resumed).not.toContain("## Next Action");
+    expect(fresh).toContain("## Next Action");
     expect(resumed).not.toContain("Issue continuation summary:");
+    expect(resumed).not.toContain("### Untrusted continuation evidence");
     expect(resumed).not.toContain('"interactionOutcomes":[]');
     expect(resumed).not.toContain('"version":1');
     expect(resumed).not.toContain("The harness already checked out");
     expect(resumed).toContain("- checkout: already claimed by the harness for this run");
     // Instructions that shape the answer survive.
     expect(resumed).toContain("Now what about HTTPS?");
-    expect(resumed).toContain("Do not repeat completed actions");
     expect(resumed).toContain("Clarification is not approval");
     expect(resumed).toContain("Fetch the API thread only when `fallbackFetchNeeded` is true");
     expect(resumed.length).toBeLessThan(fresh.length);
   });
 
-  it("keeps a differing continuation summary section when it is not in the evidence", () => {
+  it("keeps the summary exactly once on a disposition-repair resumed turn", () => {
     const prompt = renderPaperclipWakePrompt(
-      { ...payload, continuationSummary: { body: "Different summary", bodyTruncated: false } },
+      { ...payload, dispositionRepair: { attempt: 1, maxAttempts: 2, sourceRunId: "run-old", instruction: "Record a disposition." } },
+      { resumedSession: true },
+    );
+    expect(prompt.split("## Next Action").length - 1).toBe(1);
+    expect(prompt).not.toContain("Issue continuation summary:");
+    expect(prompt).toContain("Do not repeat completed actions");
+    expect(prompt).toContain("Record a disposition.");
+  });
+
+  it("keeps a differing continuation summary section on a repair turn when it is not the evidence", () => {
+    const prompt = renderPaperclipWakePrompt(
+      {
+        ...payload,
+        dispositionRepair: { attempt: 1, maxAttempts: 2, sourceRunId: "run-old", instruction: "x" },
+        continuationSummary: { body: "Different summary", bodyTruncated: false },
+      },
       { resumedSession: true },
     );
     expect(prompt).toContain("Issue continuation summary:");
     expect(prompt).toContain("Different summary");
   });
 
-  it("omits the evidence block on a resumed turn when it would be empty", () => {
+  it("omits the evidence block on a repair resumed turn when it would be empty", () => {
     const prompt = renderPaperclipWakePrompt(
       {
         ...payload,
+        dispositionRepair: { attempt: 1, maxAttempts: 2, sourceRunId: "run-old", instruction: "x" },
         continuationSummary: null,
         executionContinuation: { ...payload.executionContinuation, completedWork: null, interactionOutcomes: undefined },
       },
