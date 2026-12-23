@@ -1885,6 +1885,118 @@ describe("shared ACPX engine runtime behavior", () => {
     expect(fp(sameEnvNewWake)).toBe(fp(first));
   });
 
+  describe("managed AI connection home", () => {
+    // The server mints a fresh credential home per run (`mkdtemp`) and points
+    // HOME, XDG_*, and the provider config dirs at it. That path must not churn
+    // the session identity, or no managed run can ever resume (DEV-45).
+    function managedEnv(home: string, credential = "fixture-key") {
+      const provider = path.join(home, "provider");
+      return {
+        HOME: home,
+        XDG_CONFIG_HOME: path.join(home, "config"),
+        XDG_DATA_HOME: path.join(home, "data"),
+        CODEX_HOME: provider,
+        GROK_HOME: provider,
+        CLAUDE_CONFIG_DIR: provider,
+        ANTHROPIC_API_KEY: credential,
+      };
+    }
+    async function makeManagedHome(root: string, name: string) {
+      const home = path.join(root, name);
+      await fs.mkdir(path.join(home, "provider"), { recursive: true });
+      return home;
+    }
+    function managedConfig(root: string, home: string, options: { credential?: string; sessionIdentity?: string } = {}) {
+      return {
+        agent: "claude",
+        agentCommand: "node ./fake-acp.js",
+        cwd: root,
+        stateDir: path.join(root, "state"),
+        env: managedEnv(home, options.credential),
+        managedAiConnection: {
+          method: "api_key",
+          identity: `grant-1:user-1:${options.credential ?? "fixture-key"}`,
+          sessionIdentity: options.sessionIdentity ?? "grant-1:user-1:secret-1:0",
+        },
+      };
+    }
+
+    it("resumes the session across per-run managed homes", async () => {
+      const root = await makeTempRoot();
+      const first = await runExecutor(managedConfig(root, await makeManagedHome(root, "paperclip-ai-run-1")),
+        { context: { taskId: "issue-1" } });
+      const second = await runExecutor(managedConfig(root, await makeManagedHome(root, "paperclip-ai-run-2")),
+        { context: { taskId: "issue-1" }, runtime: { sessionParams: first.result.sessionParams } });
+
+      expect(second.result.sessionParams?.configFingerprint).toBe(first.result.sessionParams?.configFingerprint);
+      expect(second.result.sessionParams?.sessionKey).toBe(first.result.sessionParams?.sessionKey);
+      expect(second.sessionInputs[0]?.resumeSessionId).toBe(first.result.sessionId);
+      expect(second.logs.map((l) => l.text).join("")).not.toContain("does not match the current");
+      // The provider still launches with this run's real home.
+      const launchEnv = (second.sessionInputs[0]!.sessionOptions as { env: Record<string, string> }).env;
+      expect(launchEnv.HOME).toBe(path.join(root, "paperclip-ai-run-2"));
+    });
+
+    it("keeps a refreshed credential of the same AI session but resets on a new session identity", async () => {
+      const root = await makeTempRoot();
+      const home = await makeManagedHome(root, "paperclip-ai-run-1");
+      const first = await runExecutor(managedConfig(root, home), { context: { taskId: "issue-1" } });
+      const refreshed = await runExecutor(managedConfig(root, home, { credential: "refreshed-key" }), { context: { taskId: "issue-1" } });
+      const switched = await runExecutor(managedConfig(root, home, { sessionIdentity: "grant-2:user-1:secret-2:0" }),
+        { context: { taskId: "issue-1" } });
+
+      expect(refreshed.result.sessionParams?.configFingerprint).toBe(first.result.sessionParams?.configFingerprint);
+      expect(switched.result.sessionParams?.configFingerprint).not.toBe(first.result.sessionParams?.configFingerprint);
+    });
+
+    it("still treats a HOME change as a new identity without a managed AI connection", async () => {
+      const root = await makeTempRoot();
+      const base = { agent: "claude", agentCommand: "node ./fake-acp.js", cwd: root, stateDir: path.join(root, "state") };
+      const first = await runExecutor({ ...base, env: managedEnv(path.join(root, "home-1")) }, { context: { taskId: "issue-1" } });
+      const second = await runExecutor({ ...base, env: managedEnv(path.join(root, "home-2")) }, { context: { taskId: "issue-1" } });
+
+      expect(second.result.sessionParams?.configFingerprint).not.toBe(first.result.sessionParams?.configFingerprint);
+    });
+
+    it("keeps Claude transcripts in the agent state dir so a later run can load them", async () => {
+      const root = await makeTempRoot();
+      const home = await makeManagedHome(root, "paperclip-ai-run-1");
+      await runExecutor(managedConfig(root, home), { context: { taskId: "issue-1" } });
+
+      const projects = path.join(home, "provider", "projects");
+      const durable = path.join(root, "state", "claude-projects");
+      expect((await fs.lstat(projects)).isSymbolicLink()).toBe(true);
+      expect(await fs.realpath(projects)).toBe(await fs.realpath(durable));
+
+      // Removing the run home (the server's cleanup) keeps the transcripts.
+      await fs.mkdir(path.join(projects, "encoded-cwd"), { recursive: true });
+      await fs.writeFile(path.join(projects, "encoded-cwd", "session-1.jsonl"), "{}\n");
+      await fs.rm(home, { recursive: true, force: true });
+      expect(await fs.readFile(path.join(durable, "encoded-cwd", "session-1.jsonl"), "utf8")).toBe("{}\n");
+    });
+
+    it("leaves an existing transcripts directory in place", async () => {
+      const root = await makeTempRoot();
+      const home = await makeManagedHome(root, "paperclip-ai-run-1");
+      await fs.mkdir(path.join(home, "provider", "projects"));
+      const run = await runExecutor(managedConfig(root, home), { context: { taskId: "issue-1" } });
+
+      expect((await fs.lstat(path.join(home, "provider", "projects"))).isDirectory()).toBe(true);
+      expect(run.logs.map((l) => l.text).join("")).toContain("Claude transcripts stay in the run home");
+    });
+
+    it("names the identity fields that changed when a session cannot resume", async () => {
+      const root = await makeTempRoot();
+      const base = { agent: "claude", agentCommand: "node ./fake-acp.js", cwd: root, stateDir: path.join(root, "state") };
+      const first = await runExecutor({ ...base, env: { FOO: "1" } }, { context: { taskId: "issue-1" } });
+      const second = await runExecutor({ ...base, env: { FOO: "2" } },
+        { context: { taskId: "issue-1" }, runtime: { sessionParams: first.result.sessionParams } });
+
+      expect(first.result.sessionParams?.fingerprintParts).toMatchObject({ adapterEnvHash: expect.any(String) });
+      expect(second.logs.map((l) => l.text).join("")).toContain("changed: adapterEnvHash");
+    });
+  });
+
   it("keeps rotated run scratch paths out of session identity while retaining user temp overrides", async () => {
     const root = await makeTempRoot();
     const config = { agentCommand: "node ./fake-acp.js", stateDir: path.join(root, "state") };
