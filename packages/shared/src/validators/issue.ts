@@ -684,6 +684,15 @@ function withCreateIssueStatusDefault<T extends z.ZodRawShape>(
   }, schema);
 }
 
+/** A real calendar day in `YYYY-MM-DD` form (rejects e.g. 2026-02-30). */
+export const issuePlannedDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "plannedDate must be YYYY-MM-DD")
+  .refine((value) => {
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }, "plannedDate must be a real calendar day");
+
 const createIssueBaseSchema = z.object({
   projectId: z.string().guid().optional().nullable(),
   projectWorkspaceId: z.string().guid().optional().nullable(),
@@ -716,6 +725,7 @@ const createIssueBaseSchema = z.object({
   createdByUserId: z.string().optional().nullable(),
   responsibleUserId: z.string().optional().nullable(),
   billingCode: z.string().optional().nullable(),
+  plannedDate: issuePlannedDateSchema.optional().nullable(),
   assigneeAdapterOverrides: issueAssigneeAdapterOverridesSchema
     .optional()
     .nullable(),

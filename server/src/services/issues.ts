@@ -25,6 +25,7 @@ import {
   isNull,
   like,
   lt,
+  lte,
   ne,
   notExists,
   notInArray,
@@ -1755,6 +1756,10 @@ export interface IssueFilters {
   sortDir?: "asc" | "desc";
   /** ISO 8601 timestamp — only return issues with updatedAt strictly after this value. */
   updatedSince?: string;
+  /** `YYYY-MM-DD` — only return issues planned on or after this day. */
+  plannedFrom?: string;
+  /** `YYYY-MM-DD` — only return issues planned on or before this day. */
+  plannedTo?: string;
 }
 
 export const ISSUE_LIST_SORT_FIELDS = [
@@ -4759,6 +4764,7 @@ const issueListSelect = {
   completedAt: issues.completedAt,
   cancelledAt: issues.cancelledAt,
   hiddenAt: issues.hiddenAt,
+  plannedDate: issues.plannedDate,
   createdAt: issues.createdAt,
   updatedAt: issues.updatedAt,
 };
@@ -7784,6 +7790,10 @@ export function issueService(db: Db) {
           conditions.push(gt(issues.updatedAt, since));
         }
       }
+      if (filters?.plannedFrom)
+        conditions.push(gte(issues.plannedDate, filters.plannedFrom));
+      if (filters?.plannedTo)
+        conditions.push(lte(issues.plannedDate, filters.plannedTo));
       if (
         filters?.excludeRoutineExecutions &&
         !filters?.originKind &&

@@ -107,6 +107,7 @@ import {
   toDateTimeLocalValue,
 } from "./helpers";
 import { PropertyPicker } from "./property-picker";
+import { PlannedDateField } from "./PlannedDateField";
 import { PropertyChip, PropertyRow, PropertySection } from "./primitives";
 import { IssueExecutionLocation } from "../IssueExecutionLocation";
 import {
@@ -2332,6 +2333,13 @@ export function IssueProperties({
             />
           </PropertyRow>
         )}
+
+        <PropertyRow label="Planned">
+          <PlannedDateField
+            value={issue.plannedDate}
+            onChange={(plannedDate) => onUpdate({ plannedDate })}
+          />
+        </PropertyRow>
 
         <PropertyPicker
           inline={inline}

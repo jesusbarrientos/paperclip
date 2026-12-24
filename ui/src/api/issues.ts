@@ -109,6 +109,10 @@ export type IssueListFilters = {
   sortField?: "updated" | "id" | "created" | "title" | "priority" | "status";
   afterId?: string;
   sortDir?: "asc" | "desc";
+  /** `YYYY-MM-DD` lower bound (inclusive) on the planned date. */
+  plannedFrom?: string;
+  /** `YYYY-MM-DD` upper bound (inclusive) on the planned date. */
+  plannedTo?: string;
 };
 
 function issueListSearchParams(filters?: IssueListFilters) {
@@ -156,6 +160,8 @@ function issueListSearchParams(filters?: IssueListFilters) {
   if (filters?.sortField) params.set("sortField", filters.sortField);
   if (filters?.sortDir) params.set("sortDir", filters.sortDir);
   if (filters?.afterId) params.set("afterId", filters.afterId);
+  if (filters?.plannedFrom) params.set("plannedFrom", filters.plannedFrom);
+  if (filters?.plannedTo) params.set("plannedTo", filters.plannedTo);
   return params;
 }
 
