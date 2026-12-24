@@ -1852,6 +1852,67 @@ function uniqueSlug(base: string, used: Set<string>) {
   }
 }
 
+// The package slug is an agent's portable identity, but an agent row only has a name. The import records the slug
+// in the agent's metadata so a re-import finds the agent again even when its name is not its slug
+// (slug "manager", name "Romeo"); before this, the importer matched by name only and created duplicates.
+export const PORTABLE_AGENT_SLUG_METADATA_KEY = "paperclipPortableSlug";
+
+export function readPortableAgentSlug(metadata: unknown): string | null {
+  return isPlainRecord(metadata) ? normalizeAgentUrlKey(asString(metadata[PORTABLE_AGENT_SLUG_METADATA_KEY])) : null;
+}
+
+function withPortableAgentSlug(metadata: Record<string, unknown> | null | undefined, slug: string | null) {
+  const next: Record<string, unknown> = { ...(metadata ?? {}) };
+  if (slug) next[PORTABLE_AGENT_SLUG_METADATA_KEY] = slug;
+  else delete next[PORTABLE_AGENT_SLUG_METADATA_KEY];
+  return next;
+}
+
+/**
+ * Pairs each package agent with the target agent it is, in passes from strongest to weakest evidence, so a weak
+ * match never takes an agent that a strong one owns: (1) the slug recorded by a previous import, (2) a name whose
+ * url key is the slug, (3) the same name (agents imported before slugs were recorded). An agent recorded with
+ * another slug is another identity and is not matched by name. Each target agent is used at most once.
+ */
+export function matchExistingAgents<T extends { id: string; name: string; metadata?: unknown }>(
+  manifestAgents: ReadonlyArray<{ slug: string; name: string }>,
+  existingAgents: ReadonlyArray<T>,
+): Map<string, T> {
+  const matched = new Map<string, T>();
+  const claimed = new Set<string>();
+  const passes: Array<(manifestAgent: { slug: string; name: string }, existing: T) => boolean> = [
+    (manifestAgent, existing) => readPortableAgentSlug(existing.metadata) === manifestAgent.slug,
+    (manifestAgent, existing) =>
+      !readPortableAgentSlug(existing.metadata) && normalizeAgentUrlKey(existing.name) === manifestAgent.slug,
+    (manifestAgent, existing) =>
+      !readPortableAgentSlug(existing.metadata)
+      && normalizeAgentUrlKey(existing.name) !== null
+      && normalizeAgentUrlKey(existing.name) === normalizeAgentUrlKey(manifestAgent.name),
+  ];
+  for (const pass of passes) {
+    for (const manifestAgent of manifestAgents) {
+      if (matched.has(manifestAgent.slug)) continue;
+      const existing = existingAgents.find((candidate) => !claimed.has(candidate.id) && pass(manifestAgent, candidate));
+      if (!existing) continue;
+      matched.set(manifestAgent.slug, existing);
+      claimed.add(existing.id);
+    }
+  }
+  return matched;
+}
+
+// AI connection bindings point at this instance's connections, so a re-import keeps the agent's binding unless
+// the package declares one or the agent changes runtime (a binding is chosen for one adapter).
+function keepInstanceAiConnection(
+  runtimeConfig: Record<string, unknown>,
+  existing: { adapterType?: string | null; runtimeConfig?: unknown } | null | undefined,
+  adapterType: string,
+) {
+  if (runtimeConfig.aiConnection !== undefined || !existing || existing.adapterType !== adapterType) return runtimeConfig;
+  const current = isPlainRecord(existing.runtimeConfig) ? existing.runtimeConfig.aiConnection : undefined;
+  return current === undefined || current === null ? runtimeConfig : { ...runtimeConfig, aiConnection: current };
+}
+
 function uniqueNameBySlug(baseName: string, existingSlugs: Set<string>) {
   const baseSlug = normalizeAgentUrlKey(baseName) ?? "agent";
   if (!existingSlugs.has(baseSlug)) return baseName;
@@ -4949,6 +5010,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
 
     const agentPlans: CompanyPortabilityPreviewAgentPlan[] = [];
     const existingSlugToAgent = new Map<string, { id: string; name: string }>();
+    let matchedExistingAgents = new Map<string, { id: string; name: string }>();
     const existingAgentIds = new Set<string>();
     const existingSlugs = new Set<string>();
     const projectPlans: CompanyPortabilityPreviewResult["plan"]["projectPlans"] = [];
@@ -4964,6 +5026,11 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         existingAgentIds.add(existing.id);
         existingSlugs.add(slug);
       }
+      for (const existing of existingAgents) {
+        const portableSlug = readPortableAgentSlug(existing.metadata);
+        if (portableSlug && !existingSlugToAgent.has(portableSlug)) existingSlugToAgent.set(portableSlug, existing);
+      }
+      matchedExistingAgents = matchExistingAgents(selectedAgents, existingAgents);
       const existingProjects = await projects.list();
       for (const existing of existingProjects) {
         if (!existingProjectSlugToProject.has(existing.urlKey)) {
@@ -5004,7 +5071,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           `Agent ${manifestAgent.slug} references existing manager slug ${manifestAgent.reportsToExistingAgentSlug}, but that agent is not present in the target company.`,
         );
       }
-      const existing = existingSlugToAgent.get(manifestAgent.slug) ?? null;
+      const existing = matchedExistingAgents.get(manifestAgent.slug) ?? null;
       if (!existing) {
         agentPlans.push({
           slug: manifestAgent.slug,
@@ -5398,6 +5465,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       const preImportExistingSlugToAgentId = new Map<string, string>();
       const preImportExistingAgentIds = new Set<string>();
       const agentStatusById = new Map<string, string | null | undefined>();
+      const existingAgentById = new Map<string, Awaited<ReturnType<typeof agents.list>>[number]>();
       const existingAgents = await agents.list();
       for (const existing of existingAgents) {
         const slug = normalizeAgentUrlKey(existing.name) ?? existing.id;
@@ -5405,6 +5473,14 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         preImportExistingSlugToAgentId.set(slug, existing.id);
         preImportExistingAgentIds.add(existing.id);
         agentStatusById.set(existing.id, existing.status);
+        existingAgentById.set(existing.id, existing);
+      }
+      for (const existing of existingAgents) {
+        const portableSlug = readPortableAgentSlug(existing.metadata);
+        if (portableSlug && !preImportExistingSlugToAgentId.has(portableSlug)) {
+          preImportExistingSlugToAgentId.set(portableSlug, existing.id);
+          existingSlugToAgentId.set(portableSlug, existing.id);
+        }
       }
       const importedSlugToProjectId = new Map<string, string>();
       const importedProjectWorkspaceIdByProjectSlug = new Map<string, Map<string, string>>();
@@ -5497,13 +5573,22 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             icon: manifestAgent.icon,
             ...(manifestAgent.appearance ? { appearance: manifestAgent.appearance } : {}),
             capabilities: manifestAgent.capabilities,
-            reportsTo: null,
+            // A re-imported agent keeps its place until the reporting pass below links it to its manager in the package.
+            reportsTo: planAgent.action === "update" && planAgent.existingAgentId
+              ? existingAgentById.get(planAgent.existingAgentId)?.reportsTo ?? null
+              : null,
             adapterType: normalizedAdapter.adapterType,
             adapterConfig: normalizedAdapter.adapterConfig,
-            runtimeConfig: sanitizeImportedAgentRuntimeConfig(manifestAgent.runtimeConfig),
+            runtimeConfig: keepInstanceAiConnection(
+              sanitizeImportedAgentRuntimeConfig(manifestAgent.runtimeConfig),
+              planAgent.action === "update" && planAgent.existingAgentId
+                ? existingAgentById.get(planAgent.existingAgentId)
+                : null,
+              normalizedAdapter.adapterType,
+            ),
             budgetMonthlyCents: manifestAgent.budgetMonthlyCents,
             permissions: manifestAgent.permissions,
-            metadata: manifestAgent.metadata,
+            metadata: withPortableAgentSlug(manifestAgent.metadata, manifestAgent.slug),
           };
           // "import", not "system": the UI reads this to explain that the
           // agent was parked by the import safety default and to offer a

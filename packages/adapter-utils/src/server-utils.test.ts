@@ -3958,3 +3958,112 @@ describe("wake continuation comment ownership", () => {
     expect(legacy).toContain(`"objective":"${objective}"`);
   });
 });
+
+describe("selectPaperclipPromptSections response language", () => {
+  it("adds the language note to the task context on fresh and resumed sessions", async () => {
+    const { selectPaperclipPromptSections } = await import("./server-utils.js");
+    const context = { paperclipResponseLanguage: "es", paperclipTaskMarkdown: "# Task" };
+    for (const resumedSession of [false, true]) {
+      const { taskContextNote, wakePrompt } = selectPaperclipPromptSections(context, { resumedSession });
+      expect(taskContextNote).toContain("# Task");
+      expect(taskContextNote).toContain("in Spanish");
+      expect(wakePrompt).toBe("");
+    }
+  });
+
+  it("injects only the note when there is no task markdown, and nothing when unset", async () => {
+    const { selectPaperclipPromptSections } = await import("./server-utils.js");
+    expect(selectPaperclipPromptSections({ paperclipResponseLanguage: "en" }).taskContextNote).toContain("in English");
+    expect(selectPaperclipPromptSections({}).taskContextNote).toBe("");
+  });
+});
+
+describe("resume delta size", () => {
+  const body = "# Continuation Summary\n\n- Issue: PAP-9\n\n## Next Action\n\n- Resume.";
+  const payload = {
+    reason: "issue_reopened_via_comment",
+    issue: { id: "issue-1", identifier: "PAP-9", title: "Task", status: "in_progress", description: null },
+    comments: [{ id: "comment-new", body: "Now what about HTTPS?" }],
+    commentWindow: { requestedCount: 1, includedCount: 1, missingCount: 0 },
+    fallbackFetchNeeded: false,
+    checkedOutByHarness: true,
+    continuationSummary: { body, bodyTruncated: false },
+    executionContinuation: {
+      version: 1,
+      issueId: "issue-1",
+      trigger: { reason: "issue_reopened_via_comment", interactionId: null, sourceRunId: null },
+      originCommentIds: ["comment-new"],
+      objective: "Answer.",
+      messages: [],
+      resumeDelta: {
+        baseRunId: "run-old",
+        messages: [{
+          id: "comment-new", authorType: "user", authorId: "u", body: "Now what about HTTPS?",
+          createdAt: "2026-09-21T00:00:00.000Z", updatedAt: "2026-09-21T00:00:00.000Z", deleted: false, sourceTrust: null,
+        }],
+      },
+      interactionOutcomes: [],
+      completedActions: [],
+      completedWork: body,
+      recoveryOutcomes: [],
+      unresolvedInteractionIds: [],
+      coverage: { kind: "full_task_history", throughCommentId: null, summaryThroughCommentId: null },
+    },
+  };
+
+  it("does not resend the continuation summary on an ordinary resumed turn", () => {
+    const resumed = renderPaperclipWakePrompt(payload, { resumedSession: true });
+    const fresh = renderPaperclipWakePrompt(payload, { resumedSession: false });
+    expect(resumed).not.toContain("## Next Action");
+    expect(fresh).toContain("## Next Action");
+    expect(resumed).not.toContain("Issue continuation summary:");
+    expect(resumed).not.toContain("### Untrusted continuation evidence");
+    expect(resumed).not.toContain('"interactionOutcomes":[]');
+    expect(resumed).not.toContain('"version":1');
+    expect(resumed).not.toContain("The harness already checked out");
+    expect(resumed).toContain("- checkout: already claimed by the harness for this run");
+    // Instructions that shape the answer survive.
+    expect(resumed).toContain("Now what about HTTPS?");
+    expect(resumed).toContain("Clarification is not approval");
+    expect(resumed).toContain("Fetch the API thread only when `fallbackFetchNeeded` is true");
+    expect(resumed.length).toBeLessThan(fresh.length);
+  });
+
+  it("keeps the summary exactly once on a disposition-repair resumed turn", () => {
+    const prompt = renderPaperclipWakePrompt(
+      { ...payload, dispositionRepair: { attempt: 1, maxAttempts: 2, sourceRunId: "run-old", instruction: "Record a disposition." } },
+      { resumedSession: true },
+    );
+    expect(prompt.split("## Next Action").length - 1).toBe(1);
+    expect(prompt).not.toContain("Issue continuation summary:");
+    expect(prompt).toContain("Do not repeat completed actions");
+    expect(prompt).toContain("Record a disposition.");
+  });
+
+  it("keeps a differing continuation summary section on a repair turn when it is not the evidence", () => {
+    const prompt = renderPaperclipWakePrompt(
+      {
+        ...payload,
+        dispositionRepair: { attempt: 1, maxAttempts: 2, sourceRunId: "run-old", instruction: "x" },
+        continuationSummary: { body: "Different summary", bodyTruncated: false },
+      },
+      { resumedSession: true },
+    );
+    expect(prompt).toContain("Issue continuation summary:");
+    expect(prompt).toContain("Different summary");
+  });
+
+  it("omits the evidence block on a repair resumed turn when it would be empty", () => {
+    const prompt = renderPaperclipWakePrompt(
+      {
+        ...payload,
+        dispositionRepair: { attempt: 1, maxAttempts: 2, sourceRunId: "run-old", instruction: "x" },
+        continuationSummary: null,
+        executionContinuation: { ...payload.executionContinuation, completedWork: null, interactionOutcomes: undefined },
+      },
+      { resumedSession: true },
+    );
+    expect(prompt).not.toContain("### Untrusted continuation evidence");
+    expect(prompt).toContain("Now what about HTTPS?");
+  });
+});

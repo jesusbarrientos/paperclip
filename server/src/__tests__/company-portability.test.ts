@@ -5800,4 +5800,122 @@ describe("company portability", () => {
     expect(managedAgentProfileSvc.requireQualified).toHaveBeenLastCalledWith("managed-other-company");
     expect(agentSvc.create).toHaveBeenCalledTimes(createCallsBeforeInvalidProfile);
   });
+
+  describe("re-importing a package whose agent names differ from their slugs", () => {
+    const aiConnection = { mode: "shared", provider: "anthropic", connectionId: "conn-1" };
+    const packageFiles = (): Record<string, CompanyPortabilityFileEntry> => ({
+      "COMPANY.md": ["---", 'schema: "agentcompanies/v1"', 'name: "Personal"', "includes:", "  - agents/manager/AGENTS.md", "  - agents/coder/AGENTS.md", "  - agents/sound-director/AGENTS.md", "---", ""].join("\n"),
+      "agents/manager/AGENTS.md": ["---", 'name: "Romeo"', 'slug: "manager"', 'kind: "agent"', "---", "", "Lead.", ""].join("\n"),
+      "agents/coder/AGENTS.md": ["---", 'name: "Coder"', 'slug: "coder"', 'kind: "agent"', 'reportsTo: "manager"', "---", "", "Code.", ""].join("\n"),
+      "agents/sound-director/AGENTS.md": ["---", 'name: "Sound Design Director"', 'slug: "sound-director"', 'kind: "agent"', 'reportsTo: "manager"', "---", "", "Sound.", ""].join("\n"),
+      ".paperclip.yaml": ["schema: \"paperclip/v1\"", "agents:", "  manager:", "    adapter:", '      type: "claude_local"', "  coder:", "    adapter:", '      type: "claude_local"', "  sound-director:", "    adapter:", '      type: "claude_local"', ""].join("\n"),
+    });
+    const request = () => ({
+      source: { type: "inline" as const, rootPath: "personal", files: packageFiles() },
+      include: { company: false, agents: true, projects: false, issues: false, skills: false },
+      target: { mode: "existing_company" as const },
+      collisionStrategy: "replace" as const,
+    });
+
+    // Minimal in-memory agent table behind the mocked agent service.
+    function useAgentTable(initial: Array<Record<string, unknown>> = []) {
+      const table = initial.map((agent) => ({ ...agent }));
+      let next = 1;
+      agentSvc.list.mockImplementation(async () => table.map((agent) => ({ ...agent })));
+      agentSvc.create.mockImplementation(async (input: Record<string, unknown>) => {
+        const row = { id: `agent-${next++}`, status: "idle", reportsTo: null, ...input };
+        table.push(row);
+        return { ...row };
+      });
+      agentSvc.update.mockImplementation(async (id: string, patch: Record<string, unknown>) => {
+        const row = table.find((agent) => agent.id === id);
+        if (!row) return null;
+        Object.assign(row, patch);
+        return { ...row };
+      });
+      return table;
+    }
+    const snapshot = (table: Array<Record<string, unknown>>) =>
+      table.map(({ id, name, reportsTo, runtimeConfig }) => ({ id, name, reportsTo, aiConnection: (runtimeConfig as any)?.aiConnection ?? null }));
+    const bindAiConnection = (table: Array<Record<string, unknown>>) => {
+      for (const row of table) row.runtimeConfig = { ...(row.runtimeConfig as object), aiConnection };
+    };
+
+    it("does not create agents on the second and third import, and keeps the org chart and AI connection", async () => {
+      const table = useAgentTable();
+      const portability = companyPortabilityService({} as any);
+
+      await portability.importBundle(request(), "user-1");
+      expect(table.map((agent) => agent.name).sort()).toEqual(["Coder", "Romeo", "Sound Design Director"]);
+      const romeo = table.find((agent) => agent.name === "Romeo")!;
+      expect(table.filter((agent) => agent.reportsTo === romeo.id)).toHaveLength(2);
+      bindAiConnection(table);
+      const afterFirst = snapshot(table);
+      agentSvc.create.mockClear();
+
+      for (let run = 0; run < 2; run += 1) {
+        const preview = await portability.previewImport(request());
+        expect(preview.plan.agentPlans.map((plan) => `${plan.slug}:${plan.action}`).sort()).toEqual([
+          "coder:update", "manager:update", "sound-director:update",
+        ]);
+        await portability.importBundle(request(), "user-1");
+      }
+
+      expect(agentSvc.create).not.toHaveBeenCalled();
+      expect(snapshot(table)).toEqual(afterFirst);
+    });
+
+    it("finds agents imported before slugs were recorded by their name", async () => {
+      const table = useAgentTable([
+        { id: "romeo", name: "Romeo", status: "idle", role: "ceo", adapterType: "claude_local", adapterConfig: {}, runtimeConfig: { aiConnection }, permissions: {}, metadata: null, reportsTo: null },
+        { id: "sound", name: "Sound Design Director", status: "idle", role: "general", adapterType: "claude_local", adapterConfig: {}, runtimeConfig: { aiConnection }, permissions: {}, metadata: null, reportsTo: "romeo" },
+      ]);
+      const portability = companyPortabilityService({} as any);
+
+      await portability.importBundle(request(), "user-1");
+
+      expect(agentSvc.create).toHaveBeenCalledTimes(1); // only coder is new
+      expect(table.map((agent) => agent.name).sort()).toEqual(["Coder", "Romeo", "Sound Design Director"]);
+      expect(table.find((agent) => agent.id === "romeo")!.metadata).toMatchObject({ paperclipPortableSlug: "manager" });
+      expect(table.find((agent) => agent.id === "sound")!.reportsTo).toBe("romeo");
+      expect(table.find((agent) => agent.id === "coder-created" || agent.name === "Coder")!.reportsTo).toBe("romeo");
+      expect((table.find((agent) => agent.id === "romeo")!.runtimeConfig as any).aiConnection).toEqual(aiConnection);
+    });
+
+    it("keeps following the slug when someone renames an imported agent", async () => {
+      const table = useAgentTable();
+      const portability = companyPortabilityService({} as any);
+      await portability.importBundle(request(), "user-1");
+      table.find((agent) => agent.name === "Romeo")!.name = "Boss";
+      agentSvc.create.mockClear();
+
+      await portability.importBundle(request(), "user-1");
+
+      expect(agentSvc.create).not.toHaveBeenCalled();
+      expect(table.filter((agent) => agent.name === "Romeo" || agent.name === "Boss")).toHaveLength(1);
+    });
+
+    it("does not take an agent that belongs to another slug just because the names match", async () => {
+      const table = useAgentTable([
+        { id: "other", name: "Coder", status: "idle", role: "engineer", adapterType: "claude_local", adapterConfig: {}, runtimeConfig: {}, permissions: {}, metadata: { paperclipPortableSlug: "backend-coder" }, reportsTo: null },
+      ]);
+      const portability = companyPortabilityService({} as any);
+
+      const preview = await portability.previewImport(request());
+
+      expect(preview.plan.agentPlans.find((plan) => plan.slug === "coder")).toMatchObject({ action: "create", existingAgentId: null });
+      expect(table).toHaveLength(1);
+    });
+
+    it("drops the stored AI connection only when the agent changes runtime", async () => {
+      const table = useAgentTable([
+        { id: "romeo", name: "Romeo", status: "idle", role: "ceo", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: { aiConnection }, permissions: {}, metadata: null, reportsTo: null },
+      ]);
+      const portability = companyPortabilityService({} as any);
+
+      await portability.importBundle(request(), "user-1");
+
+      expect((table.find((agent) => agent.id === "romeo")!.runtimeConfig as any).aiConnection).toBeUndefined();
+    });
+  });
 });

@@ -416,6 +416,7 @@ export {
 
 export {
   createIssueSchema,
+  issuePlannedDateSchema,
   setIssueTitleSchema,
   type SetIssueTitle,
   createIssueInputSchema,

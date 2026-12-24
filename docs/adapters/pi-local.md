@@ -96,10 +96,13 @@ Each Paperclip instance has its own AI connection and Paperclip hands that singl
 } } } } }
 ```
 
-The profile's `harness.pi.extensions` / `extensionConfig` map one-to-one to `extensions` / `agentFiles` (drop `modelRouter.fallback`, see above). Two points need the installer side (not part of this adapter change):
+The installer (`agents install <org> --harness paperclip`, DEV-33) generates this block from the profile's `harness.pi` instead of hand-written config: `model`/`thinking`, `extensions`, `agentFiles["agents-config.json"]` (from `extensionConfig`, without `modelRouter.fallback`) and `piSettings`. Notes from running it on staging:
 
-1. The package validator rejects machine paths, so `extensions` must either be a path that exists on the Paperclip host (for example the `agents` repo checked out or mounted in the container) or be replaced by a Pi `packages` entry such as `git:github.com/<owner>/agents@<tag>` once the extensions are published as a Pi package.
-2. Skills and instructions already travel in the company package; MCP servers come from Paperclip (connections, project tools), not from the profile's `mcp.json`.
+1. **Extension paths must be absolute.** With a managed AI connection Paperclip gives Pi a private `HOME`, so `~/…` resolves to the wrong place and `router/auto` is not found. The installer copies each extension to `~/.config/agents-config/paperclip/extensions/<name>-<content hash>/` on the Paperclip host and references that absolute path (a new version is a new folder, so staging and production do not share code). A remote or containerised Paperclip would need the extensions published as a Pi package (`packages`).
+2. **An import replaces `runtimeConfig`**, which drops the AI connection picked in the UI. The installer binds it again afterwards (the instance's only connected connection of the router's provider) and warns when the router's models belong to another provider.
+3. Skills and instructions already travel in the company package; MCP servers come from Paperclip (connections, project tools), not from the profile's `mcp.json`.
+
+The environment test (`/adapters/pi_local/test-environment`, used when binding a connection) probes with the same managed agent dir as a run, so `router/auto` and the connection credential are visible to it.
 
 ## Limits
 

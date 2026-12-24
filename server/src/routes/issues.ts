@@ -107,6 +107,7 @@ import {
   updateDocumentAnnotationThreadSchema,
   upsertIssueDocumentSchema,
   updateIssueSchema,
+  issuePlannedDateSchema,
   isClosedIsolatedExecutionWorkspace,
   isMarkdownArtifactWorkProduct,
   isMarkdownAttachmentContent,
@@ -2993,6 +2994,7 @@ function toCompactIssue(issue: any): CompactIssue {
     startedAt: issue.startedAt,
     completedAt: issue.completedAt,
     cancelledAt: issue.cancelledAt,
+    plannedDate: issue.plannedDate ?? null,
     createdAt: issue.createdAt,
     updatedAt: issue.updatedAt,
     ...(issue.labelIds ? { labelIds: issue.labelIds } : {}),
@@ -7865,6 +7867,17 @@ export function issueRoutes(
       });
       return;
     }
+    const rawPlannedFrom = req.query.plannedFrom as string | undefined;
+    const rawPlannedTo = req.query.plannedTo as string | undefined;
+    for (const [name, value] of [
+      ["plannedFrom", rawPlannedFrom],
+      ["plannedTo", rawPlannedTo],
+    ] as const) {
+      if (value !== undefined && !issuePlannedDateSchema.safeParse(value).success) {
+        res.status(400).json({ error: `${name} must be a YYYY-MM-DD date when provided` });
+        return;
+      }
+    }
     const offset = parsedOffset ?? 0;
 
     const listFilters: IssueFilters = {
@@ -7912,6 +7925,8 @@ export function issueRoutes(
       afterId: req.query.afterId as string | undefined,
       sortDir: sortDir === "asc" || sortDir === "desc" ? sortDir : undefined,
       updatedSince: rawUpdatedSince,
+      plannedFrom: rawPlannedFrom,
+      plannedTo: rawPlannedTo,
     };
     const requestKey = issueListRequestKey({
       req,

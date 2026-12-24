@@ -104,6 +104,7 @@ export type {
   InstanceGeneralSettings,
   InstanceSettings,
   BackupRetentionPolicy,
+  UserAgentPreferences,
 } from "./instance.js";
 export type {
   SmokeLabServiceStatus,

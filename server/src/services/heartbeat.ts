@@ -20,7 +20,8 @@ import {
 } from "./native-runtime/native-workspace-finalization-ownership.js";
 import { hasStopOnlyCleanup, settleStopOnlyCleanup } from "./sandbox-stop-and-retain.js";
 import { applyWorkspaceRestoreFailure } from "@paperclipai/adapter-utils/workspace-restore-result";
-import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
+import { userAgentPreferencesService } from "./user-agent-preferences.js";
+import { hasWorkspaceRestoreFailure, PAPERCLIP_RESPONSE_LANGUAGE_CONTEXT_KEY } from "@paperclipai/shared";
 import { externalConversationStateSql, nonIdleSlackIssueCondition } from "./slack-conversation-state.js";
 import { settleSlackConversation } from "./slack-conversation-lifecycle.js";
 import { publicChatTaskUrl } from "./chat-task-url.js";
@@ -24452,6 +24453,20 @@ export function heartbeatService(
             });
             if (managedMcpConfig) {
               adapterContext.paperclipManagedMcp = managedMcpConfig;
+            }
+            // Response language is resolved on every run (never persisted in
+            // the agent config), so changing the setting applies to the next
+            // run without reimporting agents.
+            const responseLanguage = await userAgentPreferencesService(db)
+              .resolveEffectiveLanguage(
+                responsibleUserId ?? run.responsibleUserId,
+              )
+              .catch((err) => {
+                logger.warn({ err, runId: run.id }, "failed to resolve agent response language");
+                return null;
+              });
+            if (responseLanguage) {
+              adapterContext[PAPERCLIP_RESPONSE_LANGUAGE_CONTEXT_KEY] = responseLanguage;
             }
             const guardedDispatch =
               await dispatchResolvedInteractionContinuationWithAtomicGate(

@@ -291,6 +291,8 @@ export const queryKeys = {
     countBlockedAttention: () =>
       ["issues", "list", "blocked-attention", "count"] as const,
     labels: () => ["issues", "list", "labels"] as const,
+    calendar: (from: string, to: string) =>
+      ["issues", "list", "calendar", from, to] as const,
     listByProject: (projectId: string) =>
       ["issues", "list", "project", projectId] as const,
     listPluginOperationsByProject: (
@@ -580,6 +582,9 @@ export const queryKeys = {
   inboxAgentPolicy: {
     mine: () =>
       ["inbox-agent-policy", "me"] as const,
+  },
+  userAgentPreferences: {
+    mine: () => ["user-agent-preferences", "me"] as const,
   },
   sidebarPreferences: {
     projectOrder: (userId: string) =>

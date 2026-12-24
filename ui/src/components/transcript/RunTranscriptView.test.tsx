@@ -6,9 +6,21 @@ import { parseAcpxStdoutLine } from "@paperclipai/adapter-utils/acpx-engine/ui";
 import { buildTranscript, type RunLogChunk, type TranscriptEntry } from "../../adapters";
 import type { ToolRunDecision } from "@paperclipai/shared";
 import { ThemeProvider } from "../../context/ThemeContext";
-import { RunTranscriptView, keyTranscriptBlocks, normalizeTranscript } from "./RunTranscriptView";
+import { RunTranscriptView, harnessPromptTitle, keyTranscriptBlocks, normalizeTranscript } from "./RunTranscriptView";
 
 describe("RunTranscriptView", () => {
+  it("folds Paperclip wake/resume prompts and leaves real user messages open", () => {
+    const resume = "## Paperclip Resume Delta\n\nSECRET-BODY-LINE";
+    const folded = renderToStaticMarkup(<RunTranscriptView entries={[{ kind: "user", ts: "2026-12-23T00:00:00.000Z", text: resume }]} />);
+    expect(folded).toContain("<details");
+    expect(folded).not.toContain("<details open");
+    expect(folded).toContain("Resume delta");
+    expect(folded).toContain("SECRET-BODY-LINE");
+    const plain = renderToStaticMarkup(<ThemeProvider><RunTranscriptView entries={[{ kind: "user", ts: "2026-12-23T00:00:00.000Z", text: "hola" }]} /></ThemeProvider>);
+    expect(plain).not.toContain("<details");
+    expect(harnessPromptTitle("  ## Paperclip Wake Payload\nx")).toBe("Wake payload");
+    expect(harnessPromptTitle("hello")).toBeNull();
+  });
   it("renders provider activity semantically without dumping the payload", () => {
     const html = renderToStaticMarkup(<RunTranscriptView entries={[{ kind: "provider_activity", ts: "2026-08-21T12:00:00.000Z", family: "plan", eventType: "plan.updated", status: "completed", title: "Plan", summary: "Plan completed", payload: { steps: [{ stepId: "s1", body: "Validate schemas", status: "completed" }], hiddenSecret: "must-not-render" } }]} />);
     expect(html).toContain("Plan");

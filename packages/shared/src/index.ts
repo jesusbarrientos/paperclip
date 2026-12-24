@@ -919,6 +919,7 @@ export type {
   AgentSkillSyncRequest,
   InstanceExperimentalSettings,
   InstanceGeneralSettings,
+  UserAgentPreferences,
   InstanceSettings,
   BackupRetentionPolicy,
   Agent,
@@ -1712,6 +1713,19 @@ export {
 } from "./external-objects.js";
 
 export {
+  AGENT_RESPONSE_LANGUAGES,
+  AGENT_RESPONSE_LANGUAGE_CODES,
+  PAPERCLIP_RESPONSE_LANGUAGE_CONTEXT_KEY,
+  agentResponseLanguageName,
+  renderAgentResponseLanguageNote,
+  type AgentResponseLanguageCode,
+} from "./agent-response-language.js";
+export {
+  agentResponseLanguageSchema,
+  upsertUserAgentPreferencesSchema,
+  type UpsertUserAgentPreferences,
+} from "./validators/agent-preferences.js";
+export {
   sidebarOrderPreferenceSchema,
   upsertSidebarOrderPreferenceSchema,
   type UpsertSidebarOrderPreference,
@@ -1949,6 +1963,7 @@ export {
   type CompanySearchExtractQuery,
   type CompanySearchQuery,
   createIssueSchema,
+  issuePlannedDateSchema,
   setIssueTitleSchema,
   type SetIssueTitle,
   createIssueInputSchema,
